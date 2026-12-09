@@ -39,16 +39,25 @@ from PySide6.QtWidgets import (  # noqa: E402
     QLineEdit,
     QProgressDialog,
 )
-from .config import Config, _auto_keys, dump_config, load_config
+from .config import (
+    DEFAULT_TEMPLATE_AXIS,
+    Config,
+    _auto_keys,
+    dump_config,
+    load_config,
+)
 from .detect import (
     _axes_from_local_template,
     _axes_from_remote_template,
     _is_remote_pattern,
     _iter_images,
     _parse_remote_pattern,
+    axes_from_remote_templates,
+    axes_from_templates,
     detect_config,
     detect_config_remote,
     has_bare_wildcard,
+    label_templates,
     order_pinned,
     parse_pins,
     prompt_rename,
@@ -56,6 +65,7 @@ from .detect import (
 )
 from .loader import (
     cached_pattern,
+    coord_jobs,
     mark_cache_used,
     preload,
     preload_remote,
@@ -191,7 +201,7 @@ def _print_help() -> None:
     rows.append(bot)
     print("\n".join(rows))
     print("""
-  usage:  juxt [options] [PATH]
+  usage:  juxt [options] [PATH ...]
 
   PATH accepts several forms (auto-detected):
     /path/to/dir              scan directory, detect axes from filenames
@@ -201,6 +211,11 @@ def _print_help() -> None:
     {root}/*.png  --root A B  pin {root} then wildcard-match within each
     {root}/{**plot}.png       {**name} captures across '/', for one axis
                               spanning an arbitrarily deep subtree
+    plots/{a}/{x}.png  plots/{x}.png
+                              several templates: one session over plot types
+                              with different axes; an extra 'template' axis
+                              selects them, and an axis a template does not
+                              use is inert (dimmed) rather than missing
     host:/path/to/dir         remote directory over SSH
     host:/path/{sensor}.png   remote template over SSH
     config.yaml               explicit YAML config file
@@ -236,6 +251,8 @@ def _print_help() -> None:
       --full-path             show a {**name} axis as the full path matched
                               instead of pruning the part shared by every
                               match (see {root}/{**plot}.png above)
+      --template-axis NAME    name for the axis that selects between several
+                              templates (default: template)
       --no-watch              disable automatic file watching (local only)
       --watch-interval SEC    poll remote for changes every SEC seconds (default: 5, 0 to disable)
       --axis-h NAME           make this the primary (←/→) axis on startup
@@ -321,7 +338,10 @@ def _parse_axis_pins(unknown: list[str]) -> dict[str, list[str]]:
         raise SystemExit(f"{PIN_OPTION} needs a placeholder NAME, then its values")
     for name, values in pins.items():
         if not values:
-            raise SystemExit(f"--{name} was given no values to pin.")
+            raise SystemExit(
+                f"--{name} was given no values to pin. Pin flags come after PATH, "
+                "or their values are taken for PATHs."
+            )
     return pins
 
 
@@ -341,7 +361,7 @@ def _parse_args() -> tuple[argparse.Namespace, dict[str, list[str]]]:
     # would be taken for that option instead. `--s` for {s} is rejected as
     # ambiguous (--separator, --save, ...), `--gri` for {gri} becomes --grid.
     p = argparse.ArgumentParser(prog="juxt", add_help=False, allow_abbrev=False)
-    p.add_argument("path", nargs="?", default=None, metavar="PATH")
+    p.add_argument("path", nargs="*", default=[], metavar="PATH")
     p.add_argument("-s", "--separator", metavar="SEP", nargs="+")
     p.add_argument("-a", "--auto", action="store_true")
     p.add_argument("--max-depth", type=int, default=None, metavar="N")
@@ -353,6 +373,7 @@ def _parse_args() -> tuple[argparse.Namespace, dict[str, list[str]]]:
     p.add_argument("--squeeze", action="store_true", default=False)
     p.add_argument("--name", metavar="NAME", default=None)
     p.add_argument("--full-path", action="store_true", default=False)
+    p.add_argument("--template-axis", metavar="NAME", default=None)
     p.add_argument("--list-axes", action="store_true", default=False)
     p.add_argument("--subset-interactive", action="store_true", default=False)
     p.add_argument("--cached", action="store_true", default=False)
@@ -382,6 +403,10 @@ def _parse_args() -> tuple[argparse.Namespace, dict[str, list[str]]]:
     # explicit value list instead of discovering it by globbing.
     # A value with a glob character or a `re:` prefix selects by pattern.
     args, unknown = p.parse_known_args()
+    # Several PATHs are several templates in one session; the rest of the code
+    # works with the first of them (titles, `:pattern`, the cache hints).
+    args.paths = list(args.path)
+    args.path = args.paths[0] if args.paths else None
     try:
         return args, parse_pins(_parse_axis_pins(unknown))
     except ValueError as e:
@@ -532,6 +557,9 @@ def _resolve_config(
     scan; it is still skipped under `--auto`. Raises on any failure, leaving
     the reporting to the caller.
     """
+    # `paths` is absent when a Namespace is built by hand (tests, :pattern).
+    if len(getattr(args, "paths", None) or []) > 1:
+        return _resolve_templates(args, pins, ask_password)
     raw = expand_home(normalize_template(args.path))  # anonymous {} → {axis_1}, …; ~ → home
     if args.cached:
         raw = _cached_path(raw)
@@ -575,6 +603,69 @@ def _resolve_config(
     raise ValueError(
         f"{raw!r} is not a directory, YAML config, template pattern, or remote path"
     )
+
+
+def _resolve_templates(args: argparse.Namespace, pins: dict, ask_password) -> Config:
+    """Several PATHs: one template per plot type, merged into a single hypercube.
+
+    Each template is discovered on its own and the axes are unioned, so the
+    templates may disagree on which parameters they have (a date only the
+    snapshots carry, a metric only the correlations do). An extra axis selects
+    the template; the axes the current one lacks are inert, not missing. A pin
+    named after that axis (`--template a b`) picks which PATHs to open at all.
+    """
+    raws = [expand_home(normalize_template(path)) for path in args.paths]
+    if args.cached:
+        raws = [_cached_path(raw) for raw in raws]
+    if len(set(raws)) != len(raws):
+        raise ValueError("the same template was given more than once")
+    remotes = [_parse_remote_pattern(raw) if _is_remote_pattern(raw) else None for raw in raws]
+    if any(r is not None for r in remotes) and not all(r is not None for r in remotes):
+        raise ValueError("several PATHs must be either all local or all remote")
+    for raw in raws:
+        if has_bare_wildcard(raw):
+            raise ValueError(f"{raw!r}: a '*' wildcard cannot be one of several PATHs, "
+                             "since its axes are only named after the match")
+        if _is_yaml(raw) or (remotes[0] is None and Path(raw).is_dir()):
+            raise ValueError(f"{raw!r}: several PATHs must all be {{placeholder}} templates, "
+                             "not a directory or YAML config")
+
+    remote_cfg = None
+    if remotes[0] is not None:
+        hosts = {(r[0].host, r[0].user, r[0].port) for r in remotes}
+        if len(hosts) > 1:
+            raise ValueError("several remote PATHs must all be on the same host")
+        remote_cfg = remotes[0][0]
+        templates = [r[1] for r in remotes]
+    else:
+        templates = raws
+
+    axis = args.template_axis or DEFAULT_TEMPLATE_AXIS
+    labels = label_templates(templates)
+    # `--template snapshot median` (or whatever the axis is called) selects
+    # which of the PATHs to open, like a pin on any other axis.
+    selector = pins.pop(axis, None)
+    if selector is not None:
+        keep = [label for label in order_pinned(selector, labels) if label in labels]
+        if not keep:
+            raise ValueError(f"--{axis} matches none of {', '.join(labels)}")
+        labelled = {label: templates[labels.index(label)] for label in keep}
+        labels = keep
+    else:
+        labelled = dict(zip(labels, templates))
+    if remote_cfg is not None:
+        resolved, axes = axes_from_remote_templates(labelled, remote_cfg, ask_password, pinned=pins)
+    else:
+        resolved, axes = axes_from_templates(labelled, pinned=pins, full_path=args.full_path)
+
+    if axis in axes:
+        raise ValueError(f"{axis!r} is already a placeholder of the templates; "
+                         "name the axis that selects them with --template-axis NAME")
+    # A template the pins left without files has been dropped by discovery.
+    labels = [label for label in labels if label in resolved]
+    all_axes = {axis: labels, **axes}
+    return Config(template=resolved[labels[0]], axes=all_axes, keys=_auto_keys(all_axes),
+                  remote=remote_cfg, templates=resolved, template_axis=axis)
 
 
 def _may_prompt(args: argparse.Namespace) -> bool:
@@ -696,9 +787,30 @@ def _discover_with_busy(fn, ask_password, *, app_icon, screen, interrupted,
 
 
 def _format_axes(config: Config) -> str:
-    """The resolved template followed by one line per axis, listing every value."""
+    """The resolved template(s) followed by one line per axis, listing every value.
+
+    With several templates each axis also says which of them use it, unless
+    every one does: that is what tells an axis that is inert for some template
+    from one that simply has no file there.
+    """
     labels = [f"{name} ({len(values)}):" for name, values in config.axes.items()]
     width = max(map(len, labels), default=0)
+    if config.templates:
+        label_w = max(map(len, config.templates))
+        lines = ["templates:"] + [f"  {label.ljust(label_w)}  {tmpl}"
+                                  for label, tmpl in config.templates.items()]
+        owners = {name: [label for label in config.templates
+                         if name in config.axes_of(label)]
+                  for name in config.axes}
+        notes = {name: "" if len(users) == len(config.templates) or name == config.template_axis
+                 else f"   (only: {', '.join(users)})"
+                 for name, users in owners.items()}
+        lines.append("")
+        lines += [
+            f"{label.ljust(width)}  {'  '.join(values)}{notes[name]}"
+            for label, (name, values) in zip(labels, config.axes.items())
+        ]
+        return "\n".join(lines)
     lines = [f"template: {config.template}"]
     if config.axes:
         lines.append("")
@@ -807,7 +919,8 @@ def _pick_startup_values(config: Config, app_icon, screen,
     if not accepted:
         sys.exit(0)
     return Config(template=config.template, axes=chosen, keys=config.keys,
-                  mode=config.mode, remote=config.remote)
+                  mode=config.mode, remote=config.remote,
+                  templates=config.templates, template_axis=config.template_axis)
 
 
 def _quit_on_sigint(app: QApplication) -> list[bool]:
@@ -951,12 +1064,19 @@ def main():
             print("Error: --squeeze removed all axes — nothing to navigate", file=sys.stderr)
             sys.exit(1)
         if len(squeezed) < len(config.axes):
-            template = config.template
-            for k, v in config.axes.items():
-                if len(v) == 1:
-                    template = template.replace(f"{{{k}}}", v[0])
-            config = Config(template=template, axes=squeezed,
-                            keys=_auto_keys(squeezed), mode=config.mode, remote=config.remote)
+            fixed = {k: v[0] for k, v in config.axes.items() if len(v) == 1}
+
+            def _substitute(tmpl: str) -> str:
+                for k, v in fixed.items():
+                    tmpl = tmpl.replace(f"{{{k}}}", v)
+                return tmpl
+
+            axis = config.template_axis if config.template_axis in squeezed else None
+            templates = ({label: _substitute(t) for label, t in config.templates.items()}
+                         if axis else {})
+            config = Config(template=_substitute(config.template), axes=squeezed,
+                            keys=_auto_keys(squeezed), mode=config.mode, remote=config.remote,
+                            templates=templates, template_axis=axis)
 
     if args.save:
         try:
@@ -970,6 +1090,8 @@ def main():
     n_images = 1
     for vs in config.axes.values():
         n_images *= len(vs)
+    if config.templates:   # inert axes repeat a file; it is read once
+        n_images = len(coord_jobs(config, config.axes)[0])
 
     is_remote = config.remote is not None
     total_steps = n_images * 2 if is_remote else n_images
@@ -1021,11 +1143,11 @@ def main():
             return _pw_cache[0]
 
         pixmaps, remote_tmpdir, remote_mtimes = preload_remote(
-            config.template, config.axes, config.remote, on_progress, get_password)
+            config, config.axes, config.remote, on_progress, get_password)
     else:
-        pixmaps = preload(config.template, config.axes, on_progress)
+        pixmaps = preload(config, config.axes, on_progress)
         if args.cached:
-            mark_cache_used(config.template.format(**dict(zip(config.axes, combo)))
+            mark_cache_used(config.path_for(dict(zip(config.axes, combo)))
                             for combo in product(*config.axes.values()))
         remote_tmpdir = None
         remote_mtimes = None

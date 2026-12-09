@@ -66,6 +66,40 @@ def threads() -> int:
 Key = tuple[int, ...]
 
 
+def path_resolver(source) -> Callable[[dict], str]:
+    """A `coord -> path` function for a template string or a `Config`."""
+    if isinstance(source, str):
+        return lambda coord: source.format(**coord)
+    return source.path_for
+
+
+def coord_jobs(
+    source, axes: dict[str, list[str]],
+) -> tuple[list[tuple[Key, str]], dict[str, list[Key]]]:
+    """One job per distinct path, plus the coordinate keys that share each path.
+
+    With several templates the axes outside the current one are inert, so many
+    coordinates name the same file (see `Config.path_for`); loading it once and
+    handing the same pixmap to every key keeps that from costing anything.
+    """
+    resolve = path_resolver(source)
+    names, values = list(axes.keys()), list(axes.values())
+    keys_of_path: dict[str, list[Key]] = {}
+    for combo in product(*values):
+        key = tuple(vs.index(v) for vs, v in zip(values, combo))
+        keys_of_path.setdefault(resolve(dict(zip(names, combo))), []).append(key)
+    return [(keys[0], path) for path, keys in keys_of_path.items()], keys_of_path
+
+
+def _broadcast(out: dict, keys_of_path: dict[str, list[Key]]) -> dict:
+    """Give every key sharing a path what its path's first key got."""
+    for keys in keys_of_path.values():
+        if len(keys) > 1 and keys[0] in out:
+            for key in keys[1:]:
+                out[key] = out[keys[0]]
+    return out
+
+
 def load_images(
     jobs: Iterable[tuple[Key, str | None, str]],
     progress: Callable[[int, int], None] | None = None,
@@ -126,22 +160,20 @@ def load_images(
 
 
 def preload(
-    template: str,
+    template,
     axes: dict[str, list[str]],
     progress: Callable[[int, int], None] | None = None,
 ) -> dict[tuple[int, ...], QPixmap]:
-    """Load every image into memory. Returns dict keyed by index-tuple."""
-    axis_names = list(axes.keys())
-    axis_values = list(axes.values())
-    jobs = []
-    for combo in product(*axis_values):
-        path = template.format(**dict(zip(axis_names, combo)))
-        key = tuple(values.index(v) for values, v in zip(axis_values, combo))
-        jobs.append((key, path, path))
-    pixmaps = load_images(jobs, progress)
+    """Load every image into memory. Returns dict keyed by index-tuple.
+
+    *template* is a template string or a `Config`; with several templates a
+    file shared by many coordinates is read once.
+    """
+    jobs, keys_of_path = coord_jobs(template, axes)
+    pixmaps = load_images([(key, path, path) for key, path in jobs], progress)
     if progress:
         progress(len(jobs), len(jobs))
-    return pixmaps
+    return _broadcast(pixmaps, keys_of_path)
 
 
 def local_cache_path(tmpdir: str, remote_path: str) -> Path:
@@ -447,7 +479,7 @@ def fetch_remote(
 
 
 def preload_remote(
-    template: str,
+    template,
     axes: dict[str, list[str]],
     remote: "RemoteConfig",
     progress: Callable[[int, int], None] | None = None,
@@ -461,12 +493,7 @@ def preload_remote(
     unchanged files on subsequent polls.  Files still in the download cache from
     an earlier session are not fetched again.
     """
-    axis_names = list(axes.keys())
-    axis_values = list(axes.values())
-    jobs: list[tuple[Key, str]] = []
-    for combo in product(*axis_values):
-        key = tuple(values.index(v) for values, v in zip(axis_values, combo))
-        jobs.append((key, template.format(**dict(zip(axis_names, combo)))))
+    jobs, keys_of_path = coord_jobs(template, axes)
     n = len(jobs)
 
     local_dir = remote_download_dir(remote)
@@ -489,6 +516,8 @@ def preload_remote(
                           progress, offset=n, total=2 * n)
     if progress:
         progress(n * 2, n * 2)
+    _broadcast(pixmaps, keys_of_path)
+    _broadcast(mtimes, keys_of_path)
     return pixmaps, local_dir, mtimes
 
 
@@ -511,7 +540,7 @@ def download_remote_files(
 
 
 def poll_remote_with_sftp(
-    template: str,
+    template,
     axes: dict[str, list[str]],
     tmpdir: str,
     sftp: "paramiko.SFTPClient",
@@ -525,21 +554,22 @@ def poll_remote_with_sftp(
     the caller loads QPixmap objects on the main thread from those paths.
     A file that existed before and is now gone is reported with path None.
     """
-    axis_names = list(axes.keys())
-    axis_values = list(axes.values())
-    jobs: list[tuple[Key, str]] = []
-    for combo in product(*axis_values):
-        key = tuple(values.index(v) for values, v in zip(axis_values, combo))
-        jobs.append((key, template.format(**dict(zip(axis_names, combo)))))
+    jobs, keys_of_path = coord_jobs(template, axes)
+    keys_of_job = {keys[0]: keys for keys in keys_of_path.values()}
     before = set(mtimes)
     got = fetch_remote(jobs, tmpdir, sftp, mtimes, on_progress, skip_unchanged=True)
     changed: list[tuple[Key, str | None]] = []
     for key, _rp in jobs:
         status, local = got[key]
+        shared = keys_of_job[key]
         if status == "missing":
             if key in before:       # it was there before: surface the change
-                mtimes.pop(key, None)
-                changed.append((key, None))
+                for k in shared:
+                    mtimes.pop(k, None)
+                changed += [(k, None) for k in shared]
         elif status != "same":
-            changed.append((key, local))
+            if key in mtimes:
+                for k in shared[1:]:
+                    mtimes[k] = mtimes[key]
+            changed += [(k, local) for k in shared]
     return changed

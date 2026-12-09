@@ -7,16 +7,19 @@ juxt accepts four kinds of input on the command line:
 | A directory path | Auto-detect axes from filenames in that directory |
 | A YAML config file | Load the config (template or discover mode) |
 | A template string with `{placeholders}` | Detect axis values by globbing the local filesystem |
+| Several template strings | One session per plot type, axes merged — see [Several templates](#several-templates-for-plot-types-with-different-axes) |
 | A path containing a `*` wildcard | Recursively match files, then auto-detect axes the same way a directory scan does |
 | A remote path (`user@host:/path`) | Auto-detect axes from a remote directory via SFTP |
 
 ## CLI reference
 
 ```
-juxt [options] [PATH]
+juxt [options] [PATH ...]
 
 PATH                        directory to scan or YAML config file
-                            (default: current directory)
+                            (default: current directory); several
+                            {placeholder} templates open one session
+                            over all of them
 
 -s, --separator SEP [...]   separator(s) for auto-detection
 -a, --auto                  skip the axis naming prompt
@@ -27,6 +30,8 @@ PATH                        directory to scan or YAML config file
     --pin NAME VALUE [...]  the same, for a NAME that is a juxt option too
     --full-path             show the full matched path of a {**name} axis
                             instead of pruning the shared leading part
+    --template-axis NAME    name of the axis that selects between several
+                            templates (default: template)
     --list-axes             run axis discovery, print every axis with all
                             its values, and exit (no window); see below
     --subset-interactive    after discovery, tick the values to load in a
@@ -227,6 +232,69 @@ juxt "{root}/*.png" --root '/data/run*'   # every run directory, as a pattern
 
 Every `{placeholder}` in the path must sit before the first `*` and be pinned; a wildcard replaces the need to name the remaining path components, so there is nothing left for a free `{placeholder}` to bind to.
 
+### Several templates, for plot types with different axes
+
+Plot types rarely vary over the same parameters. Snapshots have a date and a polarisation, a per-pixel median has
+neither, a correlation has a metric, a time series has a location - while all of them have the band, the roughness and
+the overpass. One template cannot describe that: a fixed number of `_`-separated tokens meeting filenames that have
+different ones smears the values across the axes (the dates land in the `overpass` axis, and so on).
+
+Pass one template per plot type instead. Each is matched against the filesystem on its own, so nothing has to be
+guessed from token order, and the axes found are then merged into a single space:
+
+```bash
+juxt "out/snapshot/{date}/{pol}/{band}_{h}_{overpass}.png" \
+     "out/median/{band}_{h}_{overpass}.png" \
+     "out/corr/{metric}/{band}_{h}_{overpass}.png" \
+     --axis-h band
+```
+
+An extra axis selects the template, named `template` unless `--template-axis NAME` says otherwise, and its values are
+labels taken from the path: the segments every template shares carry no information about which is which and are
+dropped, as are the placeholder-only ones, leaving `snapshot`, `median` and `corr` above. A template with nothing
+literal of its own is labelled by its position (`template_1`).
+
+```
+$ juxt "out/snapshot/{date}/{pol}/{band}.png" "out/median/{band}.png" --list-axes
+templates:
+  snapshot  out/snapshot/{date}/{pol}/{band}.png
+  median    out/median/{band}.png
+
+template (2):  snapshot  median
+date (2):      2015-07-15  2016-01-15   (only: snapshot)
+pol (3):       H  V  solver   (only: snapshot)
+band (2):      L  X
+```
+
+**An axis the current template does not use is inert**, not missing: every position along it resolves to that
+template's one image, so flipping `date` while `template=median` shows the same picture instead of dropping you into a
+hole. Those axes are dimmed in the status bar and in the sidebar, and the file behind them is read once however many
+coordinates share it. A combination the template *does* have an axis for but no file for is a gap as usual, and shows
+the MISSING placeholder.
+
+A template with no placeholder at all is a single fixed image - a legend, a colour bar, an overview - and adds no
+axis: it simply shows for every combination of the others.
+
+Pins apply to each template that has the placeholder in question (`--band L` narrows all three above, `--metric
+pearson` only `corr`); a pin naming a placeholder no template has is an error. All the PATHs must be templates, local
+or on one and the same host: a directory, a YAML config or a `*` wildcard cannot be one of several, since their axes
+are only named after the match.
+
+In a YAML config the same thing is a `templates` mapping (or a list, labelled the way the command line labels them):
+
+```yaml
+templates:
+  snapshot: "out/snapshot/{date}/{pol}/{band}.png"
+  median:   "out/median/{band}.png"
+template_axis: group      # optional, default: template
+axes:
+  date: [2015-07-15, 2016-01-15]
+  pol:  [H, V, solver]
+  band: [L, X]
+```
+
+The axis that selects the templates is added for you if `axes` does not list it. `--save` writes this form back.
+
 ### One named axis for a whole subtree: `{**name}`
 
 Auto-splitting a wildcard match into several `axis_N`s (above) assumes every level of the matched subtree is meaningful on its own and shaped the same way everywhere. When that's not true, or you just want one named axis for "whatever's under here" regardless of how deep it goes, write `{**name}` instead of a plain `{name}`. Unlike a normal placeholder it captures across `/`:
@@ -318,6 +386,8 @@ See [Remote (SSH)](remote.md) for the full reference.
 | Key | Type | Required | Description |
 |---|---|---|---|
 | `template` | string | yes* | Filename template with `{axis}` placeholders |
+| `templates` | dict or list | yes* | Several templates (label → template), in place of `template` |
+| `template_axis` | string | no | Axis selecting between `templates` (default `template`) |
 | `axes` | dict | yes* | Axis names mapped to lists of values |
 | `discover.directory` | string | yes* | Directory to auto-scan (alternative to template+axes) |
 | `discover.separator` | string | no | Separator for auto-discover (default `_`) |
@@ -325,4 +395,4 @@ See [Remote (SSH)](remote.md) for the full reference.
 | `mode` | int or string | no | Navigation mode: `0`/`twin`, `1`/`multi-select`, `2`/`case-sensitive` (default `2`) |
 | `remote` | string or dict | no | SSH connection info — see [Remote (SSH)](remote.md) |
 
-\* Either `template` + `axes`, or `discover`, must be present.
+\* Either `template` (or `templates`) + `axes`, or `discover`, must be present.

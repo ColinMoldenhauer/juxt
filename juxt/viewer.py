@@ -61,7 +61,7 @@ from .complete import (
     sftp_listdir,
 )
 from .loader import MissingPixmap
-from .config import Config
+from .config import DEFAULT_TEMPLATE_AXIS, Config
 from .settings import (
     DEFAULT_HIGHLIGHT,
     DEFAULT_HIGHLIGHT_CANDIDATES,
@@ -1200,7 +1200,7 @@ class ImageView(QGraphicsView):
 
         self._watching = False
         self._watcher: QFileSystemWatcher | None = None
-        self._path_to_key: dict[str, tuple] = {}
+        self._path_to_key: dict[str, list[tuple]] = {}
         self._tab_matches: list[str] = []
         self._fit: Literal["image", "height", "width"] | None = None
         self._pre_fullscreen_maximized: bool | None = None
@@ -1959,12 +1959,18 @@ class ImageView(QGraphicsView):
         from .detect import literal_pin
 
         cfg = self.config
-        path = cfg.template
+        paths = list(cfg.templates.values()) if cfg.templates else [cfg.template]
         if cfg.remote is not None:
             user = f"{cfg.remote.user}@" if cfg.remote.user else ""
-            path = f"{user}{cfg.remote.host}:{path}"
-        parts = ["juxt", _shell_quote(path)]
+            paths = [f"{user}{cfg.remote.host}:{p}" for p in paths]
+        parts = ["juxt", *(_shell_quote(p) for p in paths)]
+        if cfg.templates and cfg.template_axis != DEFAULT_TEMPLATE_AXIS:
+            parts += ["--template-axis", _shell_quote(cfg.template_axis)]
         for name, vals in zip(self.axis_names, self.axis_values):
+            # The template axis is no template's placeholder: its values are
+            # the PATHs above, which are already on the command line.
+            if cfg.templates and name == cfg.template_axis:
+                continue
             # A value such as `x*y` must not come back as a pattern.
             # A name that is a juxt option (`{grid}`) needs `--pin grid`.
             parts += [*(_shell_quote(w) for w in pin_flag(name)),
@@ -2457,18 +2463,43 @@ class ImageView(QGraphicsView):
 
     # ── file watcher ─────────────────────────────────────────────────────────
 
+    def coord(self, key: tuple | None = None) -> dict[str, str]:
+        """The `{axis: value}` mapping at *key* (default: the current position)."""
+        key = self._key() if key is None else key
+        return {name: self.axis_values[i][key[i]] for i, name in enumerate(self.axis_names)}
+
+    def inert_axes(self) -> set[int]:
+        """Indices of the axes the current template has no placeholder for.
+
+        Navigating one of them is a no-op: every position resolves to the same
+        file (see `Config.path_for`), so they are shown dimmed rather than
+        letting the view look stuck.
+        """
+        cfg = self.config
+        if not cfg.templates:
+            return set()
+        names = cfg.inert_axes(self.coord())
+        return {i for i, name in enumerate(self.axis_names) if name in names}
+
     def _key_to_path(self, key: tuple) -> str:
-        path = self.config.template
-        for i, name in enumerate(self.axis_names):
-            path = path.replace(f"{{{name}}}", self.axis_values[i][key[i]])
+        coord = self.coord(key)
+        path = self.config.template_for(coord)
+        for name, value in coord.items():
+            path = path.replace(f"{{{name}}}", value)
         return path
 
-    def _build_path_to_key(self) -> dict[str, tuple]:
+    def _build_path_to_key(self) -> dict[str, list[tuple]]:
+        """Every file of the session, mapped to the keys showing it.
+
+        One file can belong to more than one coordinate: with several
+        templates the axes outside the current one are inert, so every
+        position along them names the same path (see `Config.path_for`).
+        """
         import itertools
-        result = {}
+        result: dict[str, list[tuple]] = {}
         ranges = [range(len(vals)) for vals in self.axis_values]
         for indices in itertools.product(*ranges):
-            result[self._key_to_path(indices)] = indices
+            result.setdefault(self._key_to_path(indices), []).append(indices)
         return result
 
     def _start_watching(self, *, silent: bool = False):
@@ -2508,17 +2539,18 @@ class ImageView(QGraphicsView):
         self._flash("file watching disabled")
 
     def _on_file_changed(self, path: str):
-        key = self._path_to_key.get(path)
-        if key is None:
+        keys = self._path_to_key.get(path)
+        if not keys:
             return
         pm = QPixmap(path)
         if not pm.isNull():
-            self.pixmaps[key] = pm
+            for key in keys:
+                self.pixmaps[key] = pm
         # Some OS implementations drop a path from the watcher after deletion;
         # re-add it so saves that write via a temp-rename are still tracked.
         if self._watcher is not None and path not in self._watcher.files():
             self._watcher.addPath(path)
-        if tuple(self.pos) == key:
+        if tuple(self.pos) in keys:
             self._refresh()
 
     def _start_poll_worker(self):
@@ -2620,14 +2652,19 @@ class ImageView(QGraphicsView):
                     except Exception:
                         pass
                     conn[0], conn[1] = _connect_sftp(config.remote, get_pw)
-                    from .detect import _axes_from_sftp_template
-                    new_axes = _axes_from_sftp_template(config.template, conn[1])
+                    if config.templates:
+                        from .detect import axes_from_templates
+                        _, found = axes_from_templates(config.templates, sftp=conn[1])
+                        new_axes = {config.template_axis: list(config.templates), **found}
+                    else:
+                        from .detect import _axes_from_sftp_template
+                        new_axes = _axes_from_sftp_template(config.template, conn[1])
                     if not new_axes:
                         raise ValueError("no images found for current template")
                     # Download only new/changed files; skip unchanged via mtimes
                     from .loader import poll_remote_with_sftp
                     poll_remote_with_sftp(
-                        config.template, new_axes, tmpdir, conn[1], mtimes)
+                        config, new_axes, tmpdir, conn[1], mtimes)
                     # Build key→local-path map for main-thread pixmap decoding
                     from itertools import product as _product
                     from .loader import local_cache_path
@@ -2636,13 +2673,18 @@ class ImageView(QGraphicsView):
                     key_to_path = {}
                     for combo in _product(*axis_values):
                         mapping = dict(zip(axis_names, combo))
-                        rpath = config.template.format(**mapping)
+                        rpath = config.path_for(mapping)
                         lpath = str(local_cache_path(tmpdir, rpath))
                         key = tuple(vals.index(v) for vals, v in zip(axis_values, combo))
                         key_to_path[key] = lpath
                 else:
-                    from .detect import _axes_from_local_template
-                    _, new_axes = _axes_from_local_template(config.template)
+                    if config.templates:
+                        from .detect import axes_from_templates
+                        _, found = axes_from_templates(config.templates)
+                        new_axes = {config.template_axis: list(config.templates), **found}
+                    else:
+                        from .detect import _axes_from_local_template
+                        _, new_axes = _axes_from_local_template(config.template)
                     if not new_axes:
                         raise ValueError("no images found for current template")
                     from itertools import product as _product
@@ -2653,7 +2695,7 @@ class ImageView(QGraphicsView):
                         mapping = dict(zip(axis_names, combo))
                         key_to_path[
                             tuple(vals.index(v) for vals, v in zip(axis_values, combo))
-                        ] = config.template.format(**mapping)
+                        ] = config.path_for(mapping)
 
                 from .config import Config
                 new_config = Config(
@@ -2662,6 +2704,8 @@ class ImageView(QGraphicsView):
                     keys=config.keys,
                     mode=config.mode,
                     remote=config.remote,
+                    templates=config.templates,
+                    template_axis=config.template_axis,
                 )
                 self._reload_result.emit((new_config, key_to_path))
             except Exception as e:
@@ -2801,6 +2845,8 @@ class ImageView(QGraphicsView):
             keys={k: n for k, n in self.config.keys.items() if n != removed_name},
             mode=self.config.mode,
             remote=self.config.remote,
+            templates=self.config.templates,
+            template_axis=self.config.template_axis,
         )
         self._apply_axes_change(new_config, new_pixmaps)
         self._flash(f"removed axis {removed_name!r}")
@@ -2824,6 +2870,8 @@ class ImageView(QGraphicsView):
             keys=self.config.keys,
             mode=self.config.mode,
             remote=self.config.remote,
+            templates=self.config.templates,
+            template_axis=self.config.template_axis,
         )
         self._apply_axes_change(new_config, new_pixmaps)
         self._flash(f"removed {axis_name}={removed_val}")
@@ -2978,7 +3026,7 @@ class ImageView(QGraphicsView):
             if all(k in kept[j] for j, k in enumerate(key)):
                 continue
             mapping = {n: new_axis_values[j][key[j]] for j, n in enumerate(self.axis_names)}
-            jobs.append((key, self.config.template.format(**mapping)))
+            jobs.append((key, self.config.path_for(mapping)))
         return jobs
 
     def _load_dialog(self, label: str, total: int):
@@ -3153,6 +3201,8 @@ class ImageView(QGraphicsView):
             keys=self.config.keys,
             mode=self.config.mode,
             remote=self.config.remote,
+            templates=self.config.templates,
+            template_axis=self.config.template_axis,
         )
         self._apply_axes_change(new_config, new_pixmaps)
         if len(changes) == 1:
@@ -3173,6 +3223,8 @@ class ImageView(QGraphicsView):
             keys=new_keys,
             mode=self.config.mode,
             remote=self.config.remote,
+            templates=self.config.templates,
+            template_axis=self.config.template_axis,
         )
         self._rebuild_key_to_axis()
         self.state_changed.emit()
@@ -3638,7 +3690,7 @@ class ImageView(QGraphicsView):
             if reuse_remote is not None:
                 tmpdir, by_path = reuse_remote
                 for combo in _product(*axis_values):
-                    rpath = config.template.format(**dict(zip(axis_names, combo)))
+                    rpath = config.path_for(dict(zip(axis_names, combo)))
                     if rpath in by_path:
                         key = tuple(vals.index(v) for vals, v in zip(axis_values, combo))
                         mtimes[key] = by_path[rpath]
@@ -3651,18 +3703,18 @@ class ImageView(QGraphicsView):
                 check()
                 self._pattern_progress.emit(i + 1, n, "")
 
-            poll_remote_with_sftp(config.template, config.axes, tmpdir, conn[1], mtimes,
+            poll_remote_with_sftp(config, config.axes, tmpdir, conn[1], mtimes,
                                   on_progress=_dl_progress)
             key_to_path = {}
             for combo in _product(*axis_values):
-                rpath = config.template.format(**dict(zip(axis_names, combo)))
+                rpath = config.path_for(dict(zip(axis_names, combo)))
                 key = tuple(vals.index(v) for vals, v in zip(axis_values, combo))
                 key_to_path[key] = str(local_cache_path(tmpdir, rpath))
         else:
             self._pattern_progress.emit(0, n, f"Loading {n} image{plural}…")
             key_to_path = {
                 tuple(vals.index(v) for vals, v in zip(axis_values, combo)):
-                config.template.format(**dict(zip(axis_names, combo)))
+                config.path_for(dict(zip(axis_names, combo)))
                 for combo in _product(*axis_values)
             }
         return {
@@ -4374,6 +4426,7 @@ class InfoPanel(QTextEdit):
         sep_html = _sp(self._separator)
 
         dim_axis = view.focus_stack[0] if view._dim_missing else None
+        inert = view.inert_axes()
         parts = []
         for i, (name, vals) in enumerate(zip(view.axis_names, view.axis_values)):
             gaps = view._missing_along(i) if i == dim_axis else None
@@ -4381,7 +4434,8 @@ class InfoPanel(QTextEdit):
             room = text_px - (bullet_w if expanded else 0)
             links = [
                 self._value_link(
-                    i, j, v, current=(j == view.pos[i]), dim=bool(gaps and gaps[j]),
+                    i, j, v, current=(j == view.pos[i]),
+                    dim=bool(i in inert or (gaps and gaps[j])),
                     room=room, fm=fm, bold_fm=bold_fm,
                 )
                 for j, v in enumerate(vals)
@@ -5017,11 +5071,15 @@ class MainWindow(QMainWindow):
         sp = _sp
         sep_html = "&nbsp;&nbsp;|&nbsp;&nbsp;"
         active = v._active_axis
+        inert = v.inert_axes()
+        dim = _theme.current().dim
         coord_html = (
             "&nbsp;&nbsp;".join(
-                _hl(sp(p), self._hl) if i == active else sp(p)
+                _hl(sp(p), self._hl) if i == active
+                else f'<span style="color:{dim}">{sp(p)}</span>' if i in inert
+                else sp(p)
                 for i, p in enumerate(coord_parts)
-            ) if active is not None else None
+            ) if active is not None or inert else None
         )
         if v.nav_mode == NavMode.SEEK:
             key_hints = "  ".join(v.axis_names)
