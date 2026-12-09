@@ -542,12 +542,14 @@ CLI_OPTIONS = [
     "--save",
     "--squeeze",
     "--status-bar", "--no-status-bar",
+    "--template-axis",
     "--watch-interval",
 ]
 
 # Options taking a value juxt cannot know before the images are scanned.
 _OPAQUE_VALUE_OPTIONS = {
     "-s", "--separator",
+    "--template-axis",
     "--axis-h", "--axis-v",
     "--grid", "--grid-layout", "--grid-values",
     "--max-depth",

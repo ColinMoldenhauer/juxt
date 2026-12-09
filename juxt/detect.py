@@ -13,7 +13,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Callable
 
 from .complete import PLACEHOLDER_NAME_RE, sftp_isdir
-from .config import Config, RemoteConfig, _auto_keys
+from .config import Config, RemoteConfig, _auto_keys, template_placeholders
 
 log = logging.getLogger(__name__)
 
@@ -890,6 +890,108 @@ def resolve_wildcard_template(
     return sub_config.template, axes
 
 
+# ── Several templates in one session ─────────────────────────────────────────
+
+def _label_segments(template: str) -> list[str]:
+    return template.replace('\\', '/').split('/')
+
+
+def label_templates(templates: list[str]) -> list[str]:
+    """Short distinct labels for *templates*, for the axis that selects them.
+
+    The path segments every template shares, leading and trailing, carry no
+    information about which is which and are dropped; of what is left, the
+    placeholder-only segments go too (they are axes, not identity), so
+    'out/snapshot/{date}/{pol}/{band}.png' and 'out/median/{band}.png' label
+    as 'snapshot' and 'median'. A template left without any literal text of
+    its own, and any label that would collide, falls back to its position.
+    """
+    if len(templates) < 2:
+        return [_label_segments(t)[-1].split('.')[0] for t in templates]
+    parts = [_label_segments(t) for t in templates]
+    n_min = min(len(p) for p in parts)
+    head = 0
+    while head < n_min - 1 and len({p[head] for p in parts}) == 1:
+        head += 1
+    tail = 0
+    while tail < n_min - head - 1 and len({p[-1 - tail] for p in parts}) == 1:
+        tail += 1
+    labels: list[str] = []
+    for i, p in enumerate(parts):
+        middle = p[head:len(p) - tail] if tail else p[head:]
+        text = [PLACEHOLDER_NAME_RE.sub('', seg).strip('_-.') for seg in middle]
+        label = '/'.join(filter(None, text))
+        labels.append(label or f"template_{i + 1}")
+    seen: dict[str, int] = {}
+    for i, label in enumerate(labels):
+        if labels.count(label) > 1:
+            seen[label] = seen.get(label, 0) + 1
+            labels[i] = f"{label}_{seen[label]}"
+    return labels
+
+
+def axes_from_templates(
+    templates: dict[str, str],
+    pinned: dict[str, list] | None = None,
+    full_path: bool = False,
+    sftp=None,
+) -> tuple[dict[str, str], dict[str, list[str]]]:
+    """Discover the axes of several templates and merge them into one space.
+
+    Each template is matched against the filesystem on its own, so nothing
+    has to be guessed about which parameter a path component holds when the
+    templates disagree on how many there are. The axes found are then unioned
+    by name: an axis only some templates use (a date that exists for the
+    snapshots but not for the per-pixel medians) spans the whole session, and
+    is inert while a template without it is current - see `Config.path_for`.
+
+    A template with no placeholder at all is a single fixed image (a legend,
+    say) and contributes no axis; it must exist. *pinned* is applied to each
+    template as far as it has the placeholders in question, and a pin naming
+    no template's placeholder is an error. A template left without any file -
+    a pin that only some plot types have values for, say - is dropped with a
+    warning, since the others can still be navigated; only all of them coming
+    up empty is an error. Returns `({label: resolved template}, axes)`, the
+    resolved templates as `_axes_from_local_template` returns them.
+    """
+    pinned = pinned or {}
+    resolved: dict[str, str] = {}
+    axes: dict[str, list[str]] = {}
+    empty: dict[str, str] = {}
+    for label, template in templates.items():
+        own = template_placeholders(template)
+        if not own:
+            if sftp is None and not Path(template).exists():
+                raise ValueError(f"template {label!r}: {template!r} does not exist")
+            resolved[label] = template
+            continue
+        sub_pins = {n: v for n, v in pinned.items() if n in own}
+        try:
+            if sftp is None:
+                res, found = _axes_from_local_template(template, sub_pins, full_path)
+            else:
+                res, found = template, _axes_from_sftp_template(template, sftp, sub_pins)
+        except ValueError as e:
+            empty[label] = f"template {label!r}: {e}"
+            continue
+        resolved[label] = res
+        for name, values in found.items():
+            merged = axes.setdefault(name, [])
+            merged += [v for v in values if v not in merged]
+    if not resolved:
+        raise ValueError("; ".join(empty.values()) or "no template matched any file")
+    for label, why in empty.items():
+        log.warning("%s - dropped", why)
+        print(f"Warning: {why}, dropped", file=sys.stderr)
+    unknown = sorted(set(pinned) - set(axes))
+    if unknown:
+        raise ValueError(
+            f"--{unknown[0]} pins {unknown[0]!r}, which no template has a placeholder for"
+        )
+    return resolved, {n: (v if n in pinned else _numeric_sort(sorted(v)))
+                      for n, v in axes.items()}
+
+
 def _axes_from_sftp_template(
     template: str,
     sftp,
@@ -1019,6 +1121,22 @@ def axis_values_on_disk(
     else:
         found = _axes_from_sftp_template(template, sftp, pinned)
     return list(found.get(axis, []))
+
+
+def axes_from_remote_templates(
+    templates: dict[str, str],
+    remote: RemoteConfig,
+    get_password: Callable[[str], str | None] | None = None,
+    pinned: dict[str, list] | None = None,
+) -> tuple[dict[str, str], dict[str, list[str]]]:
+    """`axes_from_templates` over SFTP, on one connection for every template."""
+    from .loader import _connect_sftp
+    client, sftp = _connect_sftp(remote, get_password)
+    try:
+        return axes_from_templates(templates, pinned=pinned, sftp=sftp)
+    finally:
+        sftp.close()
+        client.close()
 
 
 def _axes_from_remote_template(

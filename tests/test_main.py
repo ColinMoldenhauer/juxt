@@ -131,17 +131,18 @@ class TestParseArgsPinIntegration:
         assert args.squeeze is True
         assert pins == {"sensor": ["A"]}
 
-    def test_pins_before_path_are_misparsed_by_argparse(self, monkeypatch):
+    def test_pins_before_path_are_rejected(self, monkeypatch):
         """Documented limitation: pin flags must follow PATH. Placed first,
-        argparse's own (single, optional) positional grabs the first bare
-        token as PATH instead of the real path — same trade-off broadcast_to_tmux
-        makes for its command positional."""
+        argparse's PATH positional (now `nargs="*"`, for several templates)
+        grabs the pinned values as paths, leaving the pin without any — which
+        is an error naming the ordering rule, rather than a silent misparse."""
         monkeypatch.setattr(
             "sys.argv",
             ["juxt", "--sensor", "A", "B", "plots/{sensor}.png"],
         )
-        args, pins = _parse_args()
-        assert args.path != "plots/{sensor}.png"
+        with pytest.raises(SystemExit) as e:
+            _parse_args()
+        assert "after PATH" in str(e.value)
 
 
 class TestPanelFlags:

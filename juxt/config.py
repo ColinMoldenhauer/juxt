@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
 
-from .complete import expand_home
+from .complete import PLACEHOLDER_NAME_RE, expand_home
 
 log = logging.getLogger(__name__)
 
@@ -19,6 +20,12 @@ class RemoteConfig:
     key_path: str | None = None  # path to private key; None = use agent / default keys
 
 
+def template_placeholders(template: str) -> set[str]:
+    """The axis names a template uses, with any `**` marker stripped."""
+    return {raw[2:] if raw.startswith("**") else raw
+            for raw in PLACEHOLDER_NAME_RE.findall(template)}
+
+
 @dataclass
 class Config:
     template: str
@@ -26,6 +33,60 @@ class Config:
     keys: dict[str, str]        # letter -> axis_name
     mode: int = 0               # NavMode value (0=tap, 1=seek, 2=pin)
     remote: RemoteConfig | None = None
+    # One template per value of `template_axis`, when several were given: plot
+    # types that vary over different parameters then share one hypercube, and
+    # `template` is the first of them (what the title and `:pattern` show).
+    # An axis a template has no placeholder for is inert while that template is
+    # the current one - every position along it resolves to the same file - so
+    # the cube has no holes where an axis simply does not apply.
+    templates: dict[str, str] = field(default_factory=dict)
+    template_axis: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.templates:
+            return
+        if not self.template_axis:
+            raise ValueError(
+                "'templates' needs a 'template_axis' naming the axis that selects them")
+        if self.template_axis not in self.axes:
+            raise ValueError(f"template axis {self.template_axis!r} is not one of the axes")
+        unknown = [v for v in self.axes[self.template_axis] if v not in self.templates]
+        if unknown:
+            raise ValueError(
+                f"no template for {self.template_axis} "
+                f"value{'s' if len(unknown) > 1 else ''} {', '.join(map(repr, unknown))}"
+            )
+
+    @property
+    def labelled(self) -> dict[str, str]:
+        """label -> template; one entry, labelled '', when there is a single template."""
+        return dict(self.templates) if self.templates else {"": self.template}
+
+    def template_for(self, coord: Mapping[str, str]) -> str:
+        """The template that produces the image at *coord*."""
+        if not self.templates:
+            return self.template
+        return self.templates[coord[self.template_axis]]
+
+    def path_for(self, coord: Mapping[str, str]) -> str:
+        """The image path at *coord*, a full `{axis: value}` mapping.
+
+        `str.format` ignores the keys the template has no placeholder for, so
+        an axis outside the current template leaves the path untouched: every
+        one of its positions shows that template's one image.
+        """
+        return self.template_for(coord).format(**dict(coord))
+
+    def axes_of(self, label: str) -> set[str]:
+        """The axes the template labelled *label* actually uses."""
+        return template_placeholders(self.labelled[label])
+
+    def inert_axes(self, coord: Mapping[str, str]) -> set[str]:
+        """The axes the template at *coord* ignores, so navigating them does nothing."""
+        if not self.templates:
+            return set()
+        used = template_placeholders(self.template_for(coord))
+        return {name for name in self.axes if name not in used and name != self.template_axis}
 
 
 def _auto_discover(directory: str, separator: str) -> tuple[str, dict[str, list[str]]]:
@@ -76,15 +137,30 @@ def load_config(path: str) -> Config:
     with open(path) as f:
         data = yaml.safe_load(f)
 
+    templates: dict[str, str] = {}
+    template_axis: str | None = None
     if "discover" in data:
         disc = data["discover"]
         template, axes = _auto_discover(
             expand_home(str(disc["directory"])),
             disc.get("separator", "_"),
         )
+    elif "templates" in data:
+        if "template" in data:
+            raise ValueError("Config has both 'template' and 'templates'; keep one")
+        if "axes" not in data:
+            raise ValueError("Config must contain 'templates' + 'axes'")
+        templates = _parse_templates(data["templates"])
+        template_axis = str(data.get("template_axis", DEFAULT_TEMPLATE_AXIS))
+        given = {k: [str(v) for v in vs] for k, vs in data["axes"].items()}
+        # The axis selecting the template comes first, as discovery puts it.
+        axes = ({template_axis: list(templates), **given} if template_axis not in given
+                else given)
+        template = next(iter(templates.values()))
     else:
         if "template" not in data or "axes" not in data:
-            raise ValueError("Config must contain 'template' + 'axes', or a 'discover' block")
+            raise ValueError("Config must contain 'template' + 'axes', 'templates' + 'axes', "
+                             "or a 'discover' block")
         template = expand_home(str(data["template"]))
         axes = {k: [str(v) for v in vs] for k, vs in data["axes"].items()}
 
@@ -102,7 +178,8 @@ def load_config(path: str) -> Config:
             raise ValueError("'remote' and 'discover' cannot be used together")
         remote = _parse_remote(data["remote"])
 
-    return Config(template=template, axes=axes, keys=keys, mode=mode, remote=remote)
+    return Config(template=template, axes=axes, keys=keys, mode=mode, remote=remote,
+                  templates=templates, template_axis=template_axis)
 
 
 def _parse_remote(value) -> RemoteConfig:
@@ -127,6 +204,24 @@ def _parse_remote(value) -> RemoteConfig:
     raise ValueError(f"Invalid remote config: {value!r}; expected 'user@host' or a dict")
 
 
+DEFAULT_TEMPLATE_AXIS = "template"
+
+
+def _parse_templates(value) -> dict[str, str]:
+    """`templates:` as a label -> template mapping, or a list to label for the user."""
+    if isinstance(value, Mapping):
+        out = {str(k): expand_home(str(v)) for k, v in value.items()}
+    elif isinstance(value, (list, tuple)):
+        from .detect import label_templates
+        paths = [expand_home(str(v)) for v in value]
+        out = dict(zip(label_templates(paths), paths))
+    else:
+        raise ValueError(f"'templates' must be a mapping or a list, got {type(value).__name__}")
+    if len(out) < 2:
+        raise ValueError("'templates' needs at least two templates; use 'template' for one")
+    return out
+
+
 _MODE_NAMES = {0: "tap", 1: "seek", 2: "pin"}
 
 
@@ -142,11 +237,21 @@ def dump_config(config: Config, path: str) -> None:
 
     _Dumper.add_representer(list, _inline_list)
 
-    out: dict = {
-        "template": config.template,
-        "axes": {k: list(v) for k, v in config.axes.items()},
-        "keys": dict(config.keys),
-    }
+    if config.templates:
+        # The axis that selects the templates is their labels; `load_config`
+        # puts it back, so only the other axes are written out.
+        out: dict = {
+            "templates": dict(config.templates),
+            "template_axis": config.template_axis,
+            "axes": {k: list(v) for k, v in config.axes.items()
+                     if k != config.template_axis},
+        }
+    else:
+        out = {
+            "template": config.template,
+            "axes": {k: list(v) for k, v in config.axes.items()},
+        }
+    out["keys"] = dict(config.keys)
     if config.mode != 0:
         out["mode"] = _MODE_NAMES.get(config.mode, config.mode)
     if config.remote is not None:

@@ -284,3 +284,11 @@ juxt "{root}/{**plot}.png" --root examples/sample_plots_nested/ASCAT examples/sa
 ```
 
 `{**name}` is limited to one per template (two independent `/`-crossing captures in one path would be ambiguous), and pass `--full-path` to see the whole matched path instead of the pruned suffix.
+
+Plot types that vary over *different* parameters take one template each, merged into a single hypercube. An extra axis (`template`, or `--template-axis NAME`) selects between them, and an axis the current template does not use goes inert - dimmed, and every position showing that template's one image - instead of leaving holes:
+
+```bash
+juxt "out/snapshot/{date}/{pol}/{band}.png" "out/median/{band}.png" "out/corr/{metric}/{band}.png"
+```
+
+See the [configuration docs](https://juxt.readthedocs.io/en/latest/configuration/#several-templates-for-plot-types-with-different-axes) for the labels, the YAML form and how pins apply.
