@@ -207,7 +207,8 @@ sidebar:
   value_list:
     separator: "  "         # inserted between values on the same line
     list_larger_than: 20    # length (in characters) that triggers one-per-line
-  dim_missing: false        # grey out values with no file on the last-moved axis
+  dim_missing: true         # mark values with no file for the current position
+  missing_style: dim        # how to mark them: dim | strikethrough
   copy: selected            # Ctrl+C copies selected sidebar text: selected | off
   open: true                # start with the info sidebar open (--info / --no-info override)
 
@@ -311,7 +312,8 @@ sidebar:
   value_list:
     separator: "  "         # inserted between values on the same line
     list_larger_than: 20    # length (in characters) that triggers one-per-line
-  dim_missing: false        # grey out values with no file on the last-moved axis
+  dim_missing: true         # mark values with no file for the current position
+  missing_style: dim        # how to mark them: dim | strikethrough
   copy: selected            # Ctrl+C copies selected sidebar text: selected | off
   open: true                # start with the info sidebar open (--info / --no-info override)
 """,
@@ -351,7 +353,8 @@ class Settings:
     seek_fuzzy: bool = True
     swap_modifiers: bool = False
     skip_missing: bool = False
-    dim_missing: bool = False
+    dim_missing: bool = True
+    missing_style: str = "dim"
     sidebar_copy: str = "selected"
     sidebar_open: bool = True
     pattern_subset: str = "smart"
@@ -402,6 +405,25 @@ def _parse_sidebar_copy(value: object) -> str:
         return word
     log.warning("Invalid sidebar.copy %r (expected selected or off); using selected", value)
     return "selected"
+
+
+MISSING_STYLES = ("dim", "strikethrough")
+
+
+def _parse_missing_style(value: object) -> str:
+    """Normalise `sidebar.missing_style` to one of `MISSING_STYLES`.
+
+    "strikethrough" draws the line through the value as well as dimming it,
+    so a gap reads as unavailable rather than merely quiet.
+    """
+    word = str(value).strip().lower()
+    aliases = {"strike": "strikethrough", "line-through": "strikethrough", "struck": "strikethrough"}
+    word = aliases.get(word, word)
+    if word in MISSING_STYLES:
+        return word
+    log.warning("Invalid sidebar.missing_style %r (expected %s); using dim",
+                value, " or ".join(MISSING_STYLES))
+    return "dim"
 
 
 def _write_missing_sections(path: Path, missing: set[str]) -> None:
@@ -479,6 +501,8 @@ def load_settings(path: Path = SETTINGS_PATH, write: bool = True) -> Settings:
                     s.sidebar_list_larger_than = int(value_list["list_larger_than"])
             if "dim_missing" in sidebar:
                 s.dim_missing = bool(sidebar["dim_missing"])
+            if "missing_style" in sidebar:
+                s.missing_style = _parse_missing_style(sidebar["missing_style"])
             if "open" in sidebar:
                 s.sidebar_open = bool(sidebar["open"])
             if "copy" in sidebar:

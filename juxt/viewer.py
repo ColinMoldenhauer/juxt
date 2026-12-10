@@ -1164,6 +1164,7 @@ class ImageView(QGraphicsView):
         swap_modifiers: bool = False,
         skip_missing: bool = False,
         dim_missing: bool = False,
+        missing_style: str = "dim",
         sidebar_copy: str = "selected",
         pattern_subset: str = "smart",
         keybindings: dict[str, str] | None = None,
@@ -1224,6 +1225,7 @@ class ImageView(QGraphicsView):
         self._swap_modifiers: bool = swap_modifiers
         self._skip_missing: bool = skip_missing
         self._dim_missing: bool = dim_missing
+        self._missing_style: str = missing_style
         self._sidebar_copy: str = sidebar_copy
         self._keybindings: dict[tuple[int, int], str] = {}
         for _ks, _action in (keybindings or {}).items():
@@ -1237,6 +1239,8 @@ class ImageView(QGraphicsView):
         self._get_password: object = get_password
         self._poll_interval: int = poll_interval if poll_interval > 0 else 5
         self._poll_in_progress: bool = False
+        # The last remote poll failed; set until one succeeds again.
+        self._remote_offline: bool = False
         self._reload_in_progress: bool = False
         self._busy_label: str | None = None       # status-bar text while _reload_in_progress
         # The value picker's search of the disk is running (it shows its own
@@ -2427,6 +2431,7 @@ class ImageView(QGraphicsView):
         self._swap_modifiers = settings.swap_modifiers
         self._skip_missing = settings.skip_missing
         self._dim_missing = settings.dim_missing
+        self._missing_style = settings.missing_style
         self._sidebar_copy = settings.sidebar_copy
         self._pattern_subset = settings.pattern_subset
         from .loader import set_remote_cache_days, set_threads
@@ -2586,26 +2591,20 @@ class ImageView(QGraphicsView):
                 _poll()
 
         def _poll():
-            # Lazily connect; reconnect whenever the session is dead
-            if conn[1] is None:
-                try:
-                    from .loader import _connect_sftp
-                    conn[0], conn[1] = _connect_sftp(config.remote, get_pw)
-                except Exception as e:
-                    self._poll_result.emit(e)
-                    return
             try:
+                # Connects lazily, and again whenever the connection has died
+                sftp = _shared_sftp(conn, config.remote, get_pw)
                 from .loader import poll_remote_with_sftp
-                changed = poll_remote_with_sftp(
-                    config.template, config.axes, tmpdir, conn[1], mtimes)
+                changed = poll_remote_with_sftp(config, config.axes, tmpdir, sftp, mtimes)
                 self._poll_result.emit((gen, changed))
             except Exception as e:
-                # Session likely dead — clear so next poll reconnects
-                try:
-                    conn[1].close()
-                    conn[0].close()
-                except Exception:
-                    pass
+                # Session likely dead: clear it so the next poll reconnects
+                for c in conn[::-1]:
+                    try:
+                        if c is not None:
+                            c.close()
+                    except Exception:
+                        pass
                 conn[0], conn[1] = None, None
                 self._poll_result.emit(e)
 
@@ -2614,9 +2613,20 @@ class ImageView(QGraphicsView):
     def _apply_remote_poll(self, result: object):
         self._poll_in_progress = False
         if isinstance(result, Exception):
-            log.warning("Remote poll failed: %s", result)
-            self._flash(f"poll failed: {result}")
+            # The images in memory stay as they are; every poll retries.
+            # Say so once, not on every failed poll.
+            if not self._remote_offline:
+                self._remote_offline = True
+                log.warning("Remote poll failed, retrying every %ds: %s",
+                            self._poll_interval, result)
+                self._flash(f"remote unreachable, keeping the images loaded ({result})", 5000)
+            else:
+                log.debug("Remote poll failed again: %s", result)
             return
+        if self._remote_offline:
+            self._remote_offline = False
+            log.info("Remote reachable again")
+            self._flash("remote reachable again")
         # result is (gen, list[(key, local_path|None)]) for changed files only.
         # local_path is None when the remote file was deleted or moved.
         # Decode QPixmaps here on the main thread (Qt requirement).
@@ -3842,6 +3852,7 @@ class ImageView(QGraphicsView):
         except Exception:
             pass
         self._remote_conn = new_conn
+        self._remote_offline = False
         self._remote_tmpdir = new_tmpdir
         self._remote_mtimes = new_mtimes
 
@@ -4394,13 +4405,17 @@ class InfoPanel(QTextEdit):
         return None
 
     def _value_link(
-        self, axis: int, val: int, text: str, *, current: bool, dim: bool,
+        self, axis: int, val: int, text: str, *, current: bool, missing: bool,
         room: int, fm: QFontMetrics, bold_fm: QFontMetrics, inert: bool = False,
+        style: str = "dim",
     ) -> tuple[str, int]:
         """(html, pixel width) of one value's link, elided to fit *room*.
 
         A value wider than a whole row is cut short with an ellipsis instead
         of being broken across lines; its full text is kept for the tooltip.
+        *missing* marks a value with no file at the current position, drawn as
+        *style* says (`sidebar.missing_style`); *inert* marks every value of an
+        axis the current template does not use, and takes precedence.
         """
         hl = self._highlight
         # The highlight's own delimiters take room too; a raw html: template
@@ -4413,10 +4428,14 @@ class InfoPanel(QTextEdit):
         if metrics.horizontalAdvance(text) > limit:
             shown = metrics.elidedText(text, Qt.TextElideMode.ElideRight, limit)
             self._elided[href] = text
+        dim = _theme.current().dim
         if current:
             inner = _hl_dim(_sp(shown), hl) if inert else _hl(_sp(shown), hl)
-        elif dim:
-            inner = f"<span style='color:{_theme.current().dim}'>{_sp(shown)}</span>"
+        elif inert:
+            inner = f"<span style='color:{dim}'>{_sp(shown)}</span>"
+        elif missing:
+            strike = ";text-decoration:line-through" if style == "strikethrough" else ""
+            inner = f"<span style='color:{dim}{strike}'>{_sp(shown)}</span>"
         else:
             inner = _sp(shown)
         width = metrics.horizontalAdvance(shown) + decor_w
@@ -4440,17 +4459,24 @@ class InfoPanel(QTextEdit):
         sep_w = fm.horizontalAdvance(self._separator)
         sep_html = _sp(self._separator)
 
-        dim_axis = view.focus_stack[0] if view._dim_missing else None
         inert = view.inert_axes()
         parts = []
         for i, (name, vals) in enumerate(zip(view.axis_names, view.axis_values)):
-            gaps = view._missing_along(i) if i == dim_axis else None
+            # Every axis, not just the one last moved: a gap is one dict lookup
+            # per value, so the whole sidebar costs as much as a single axis
+            # used to. Which values are gaps depends on where the other axes
+            # stand, so this is recomputed on every move. An inert axis is
+            # marked as a whole (dimmed header), which takes precedence over
+            # marking its values, and it cannot have gaps of its own anyway:
+            # all of its positions are the one file.
+            gaps = (view._missing_along(i)
+                    if view._dim_missing and i not in inert else None)
             expanded = self._is_expanded(name, vals)
             room = text_px - (bullet_w if expanded else 0)
             links = [
                 self._value_link(
                     i, j, v, current=(j == view.pos[i]), inert=i in inert,
-                    dim=bool(i in inert or (gaps and gaps[j])),
+                    missing=bool(gaps and gaps[j]), style=view._missing_style,
                     room=room, fm=fm, bold_fm=bold_fm,
                 )
                 for j, v in enumerate(vals)
@@ -4463,7 +4489,7 @@ class InfoPanel(QTextEdit):
                     sep_html.join(links[k][0] for k in row) for row in rows
                 )
             marker = "▾" if expanded else "▸"
-            header = _theme.current().header
+            header = _theme.current().header_dim if i in inert else _theme.current().header
             parts.append(
                 f'<a href="{_axis_href(i)}">'
                 f"<span style='color:{header}'>{marker}&nbsp;{_html.escape(name)}</span>"
@@ -4731,6 +4757,7 @@ class MainWindow(QMainWindow):
         swap_modifiers: bool = False,
         skip_missing: bool = False,
         dim_missing: bool = False,
+        missing_style: str = "dim",
         sidebar_copy: str = "selected",
         pattern_subset: str = "smart",
         keybindings: dict[str, str] | None = None,
@@ -4774,6 +4801,7 @@ class MainWindow(QMainWindow):
             swap_modifiers=swap_modifiers,
             skip_missing=skip_missing,
             dim_missing=dim_missing,
+            missing_style=missing_style,
             sidebar_copy=sidebar_copy,
             pattern_subset=pattern_subset,
             keybindings=keybindings,

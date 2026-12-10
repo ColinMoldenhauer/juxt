@@ -1196,6 +1196,7 @@ def main():
         swap_modifiers=settings.swap_modifiers,
         skip_missing=settings.skip_missing,
         dim_missing=settings.dim_missing,
+        missing_style=settings.missing_style,
         sidebar_copy=settings.sidebar_copy,
         pattern_subset=settings.pattern_subset,
         keybindings=settings.keybindings,

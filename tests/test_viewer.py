@@ -2577,7 +2577,7 @@ class TestMissingCommandsAndDimming:
     def test_missing_along(self, view):
         assert view._missing_along(0) == [False, True, False]
 
-    def test_sidebar_dims_only_missing_on_focused_axis(self, view, qtbot):
+    def test_sidebar_marks_missing_values(self, view, qtbot):
         from juxt import theme
         from juxt.viewer import InfoPanel
         dim = theme.current().dim
@@ -2589,6 +2589,38 @@ class TestMissingCommandsAndDimming:
         view._dim_missing = False
         panel.refresh(view)
         assert dim not in panel.toHtml().lower()
+
+    def test_gaps_are_marked_on_every_axis_not_just_the_focused_one(self, view, qtbot):
+        """Which values are gaps depends on where the other axes stand, so
+        every axis is probed at the current position, not only the last moved."""
+        from juxt import theme
+        from juxt.loader import _error_pixmap
+        from juxt.viewer import InfoPanel
+
+        view._dim_missing = True
+        view.focus_stack = [0]                      # axis 1 is not in focus
+        view.pixmaps[(0, 1)] = _error_pixmap("x")   # a gap on axis 1 at pos 0
+        assert view._missing_along(1) == [False, True]
+
+        panel = InfoPanel()
+        qtbot.addWidget(panel)
+        value = view.axis_values[1][1]
+        segment = next(seg for seg in panel._axes_html(view, 400).split("<br>")
+                       if value in seg)
+        assert f"color:{theme.current().dim}" in segment
+
+    def test_strikethrough_style_draws_a_line_through_a_gap(self, view, qtbot):
+        from juxt import theme
+        from juxt.viewer import InfoPanel
+
+        panel = InfoPanel()
+        qtbot.addWidget(panel)
+        view._dim_missing = True
+        view._missing_style = "dim"
+        assert "line-through" not in panel._axes_html(view, 400)
+        view._missing_style = "strikethrough"
+        html = panel._axes_html(view, 400)
+        assert f"color:{theme.current().dim};text-decoration:line-through" in html
 
 
 # ---------------------------------------------------------------------------
@@ -3006,6 +3038,38 @@ class TestRemoteValues:
         before = view.pixmaps[(0, 0)]
         view._apply_remote_poll((view._axes_gen - 1, [((0, 0), None)]))
         assert view.pixmaps[(0, 0)] is before
+
+    def test_lost_connection_keeps_the_images_and_recovers(self, view, qtbot, monkeypatch):
+        """A poll over a broken connection leaves the loaded images alone,
+        says so once, and the next poll that gets through clears it."""
+        from juxt.loader import RemoteConnectionLost
+
+        before = dict(view.pixmaps)
+        down = {"v": True}
+
+        def poll(*a, **kw):
+            if down["v"]:
+                raise RemoteConnectionLost("connection lost: Socket is closed")
+            return []
+
+        monkeypatch.setattr("juxt.loader.poll_remote_with_sftp", poll)
+        view._start_poll_worker()
+        qtbot.waitUntil(lambda: not view._poll_in_progress)
+        assert view._remote_offline
+        assert "unreachable" in view._flash_msg
+        assert view.pixmaps == before
+
+        view._flash_msg = None
+        view._start_poll_worker()
+        qtbot.waitUntil(lambda: not view._poll_in_progress)
+        assert view._flash_msg is None          # not repeated on every poll
+
+        down["v"] = False
+        view._start_poll_worker()
+        qtbot.waitUntil(lambda: not view._poll_in_progress)
+        assert not view._remote_offline
+        assert "reachable again" in view._flash_msg
+        assert view.pixmaps == before
 
 
 class TestSidebarValuesButton:

@@ -76,6 +76,18 @@ sidebar:
   open: true        # start with the info sidebar open
 ```
 
+### Gaps, and axes that do not apply
+
+A value with no file behind it at the current position is marked on every axis, not only the one you last moved, and the marking is recomputed as you navigate: which values are gaps depends on where the other axes stand, so `overpass=day` can be a gap under one plot type and the only value that exists under another. Turn it off with `:dim-missing off` or in the settings file; `missing_style: strikethrough` draws a line through a gap as well as dimming it, which carries further across a long value list.
+
+```yaml
+sidebar:
+  dim_missing: true         # mark values with no file for the current position
+  missing_style: dim        # how to mark them: dim | strikethrough
+```
+
+With [several templates](configuration.md#several-templates-for-plot-types-with-different-axes) an axis the current template does not use says so in its own header, which is drawn in the theme's `header_dim` colour, and all of its values are dimmed, the one you are on included. That marking takes precedence: such an axis is never struck through, since every one of its positions is the same file, so none of them is a gap. Navigating a gap is still possible, and lands on the MISSING placeholder, unless `skip_missing` is on (`:skip-missing on`), which makes the arrow and letter keys jump over gaps.
+
 ---
 
 ## Shortcut sidebar

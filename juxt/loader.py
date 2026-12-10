@@ -403,6 +403,37 @@ def _mark_used(local: Path, remote_mtime: float) -> None:
         pass
 
 
+class RemoteConnectionLost(ConnectionError):
+    """The SSH connection broke while files were being fetched.
+
+    Raised instead of reporting the files as missing, so a caller keeps the
+    copies it already has and reconnects rather than blanking them.
+    """
+
+
+def _link_down(ch) -> bool:
+    """Whether the SSH connection under SFTP client *ch* is gone.
+
+    A stand-in client without a paramiko channel counts as connected.
+    """
+    try:
+        chan = ch.get_channel()
+    except AttributeError:
+        return False
+    if chan is None:
+        return False
+    if chan.closed:
+        return True
+    transport = chan.get_transport()
+    return transport is None or not transport.is_active()
+
+
+def _check_link(ch, err: BaseException) -> None:
+    """Raise :class:`RemoteConnectionLost` (from *err*) if *ch*'s link is down."""
+    if _link_down(ch):
+        raise RemoteConnectionLost(f"connection lost: {err}") from err
+
+
 def _sftp_channels(sftp) -> list:
     """*sftp* plus extra SFTP channels on its SSH connection, one per
     download thread; just *sftp* if the server refuses more."""
@@ -440,6 +471,8 @@ def fetch_remote(
     Returns `{key: (status, local_path)}`, status one of "fetched", "cached",
     "missing" (no such remote file; path None) and, with *skip_unchanged*,
     "same" (the mtime recorded in *mtimes* still holds; nothing done).
+    Raises :class:`RemoteConnectionLost` if the connection breaks meanwhile,
+    rather than reporting the files it could not reach as missing.
     *mtimes* is updated with the server's mtime of every file present.
     *progress* behaves as in :func:`load_images`.
     """
@@ -460,7 +493,8 @@ def fetch_remote(
         try:
             try:
                 attr = ch.stat(remote_path)
-            except OSError:
+            except OSError as e:
+                _check_link(ch, e)
                 return "missing", None, None
             local = local_cache_path(local_dir, remote_path)
             if skip_unchanged and known.get(key) == attr.st_mtime:
@@ -473,8 +507,11 @@ def fetch_remote(
             try:
                 ch.get(remote_path, str(part))
                 os.replace(part, local)
-            except OSError:
+            except BaseException as e:
                 part.unlink(missing_ok=True)
+                if not isinstance(e, OSError):
+                    raise
+                _check_link(ch, e)
                 return "missing", None, None
             _mark_used(local, attr.st_mtime)
             return "fetched", str(local), attr.st_mtime
