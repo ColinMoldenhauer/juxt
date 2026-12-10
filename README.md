@@ -229,6 +229,7 @@ Some commands
 | `:fit height` / `:fit width` | fit to height or width |
 | `:fit-off` | stop fitting, keep the current zoom |
 | `:zoom N` | set zoom to N% |
+| `:pattern [LABEL] PATH` | change the template without restarting; with several templates, `LABEL` picks the one to edit or add |
 | `:crosshair` / `:crosshair-off` | crosshair through the cursor, in every grid pane (`Ctrl+Shift+X`) |
 | `:fullscreen` | toggle fullscreen |
 | `:version` | show the juxt version (`juxt --version` from the shell) |
