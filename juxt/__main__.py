@@ -186,10 +186,11 @@ def _print_help() -> None:
         "Ctrl+Shift+G    open the grid builder",
         "Ctrl+Shift+C    copy current image path",
         "Ctrl+Shift+K    toggle shortcut sidebar",
+        "Ctrl+Shift+X    toggle crosshair",
         "",
         "view controls",
         None,  # horizontal rule
-        "0               reset zoom to 100%",
+        "0               fit image to window",
         "double-click    fit image to window",
         "drag            pan the image",
         "right-click     copy path / image menu",

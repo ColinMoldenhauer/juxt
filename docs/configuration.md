@@ -297,6 +297,8 @@ axes:
 
 The axis that selects the templates is added for you if `axes` does not list it. `--save` writes this form back.
 
+Inside the app, `:pattern LABEL` edits one of the templates, and a new label adds one; see [`:pattern` with several templates](navigation.md#several-templates).
+
 ### One named axis for a whole subtree: `{**name}`
 
 Auto-splitting a wildcard match into several `axis_N`s (above) assumes every level of the matched subtree is meaningful on its own and shaped the same way everywhere. When that's not true, or you just want one named axis for "whatever's under here" regardless of how deep it goes, write `{**name}` instead of a plain `{name}`. Unlike a normal placeholder it captures across `/`:

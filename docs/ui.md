@@ -63,6 +63,8 @@ Triggered by pressing any letter in seek mode. The same incremental search runs 
 
 Toggle with `Ctrl+Shift+I` or `:info`. The panel docks to the right of the viewport and lists all axes with their values; the active value on each axis is highlighted. The current path at the top always reserves as many lines as the longest path this config could ever show, so the axis list below it never shifts as you navigate — even though the actual path's own wrapped height varies from combination to combination.
 
+Next to each axis name, in brackets, is the letter that steps it in tap and pin mode, e.g. `▸ sensor (s)`; seek mode has no per-axis letters, so none are shown there. `:change-key` moves a letter, and the sidebar follows.
+
 Each axis header carries a `[+]`: click it to add or remove values of that axis from those found on disk, without restarting (see [`:values`](navigation.md#picking-values-from-disk-subset-interactive-values)).
 
 Hovering the path shows what a click does. A click copies it to the clipboard (same as `:copy-path`); `Ctrl+click` (`Cmd+click` on macOS) shows the file in the system file manager (same as `:reveal`). Windows and macOS select the file in Explorer or Finder. On Linux the file is selected through the `org.freedesktop.FileManager1` D-Bus interface, which Nautilus, Dolphin, Nemo and Thunar offer; without it, the containing folder is opened instead. Remote (SSH) configs have no local file to reveal.

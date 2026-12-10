@@ -16,7 +16,9 @@ from enum import IntEnum
 from pathlib import Path
 from typing import Literal
 
-from PySide6.QtCore import QEvent, Qt, QFileSystemWatcher, QRectF, QTimer, QUrl, Signal
+from PySide6.QtCore import (
+    QEvent, Qt, QFileSystemWatcher, QPoint, QPointF, QRectF, QTimer, QUrl, Signal,
+)
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
@@ -523,6 +525,8 @@ _COMMANDS = [
     "copy-cli-command",
     "copy-image",
     "copy-path",
+    "crosshair",
+    "crosshair-off",
     "dim-missing",
     "fit",
     "fit-height",
@@ -571,6 +575,7 @@ _CMD_ARGS: dict[str, list[str]] = {
     "axis-h": [],
     "axis-v": [],
     "change-key": [],
+    "crosshair": ["on", "off"],
     "dim-missing": ["on", "off"],
     "grid": [],
     "grid-layout": [],
@@ -606,9 +611,24 @@ _SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 
 def _is_free_text(cmd: dict | None) -> bool:
-    """Whether the command prompt *cmd* is currently taking free-text input."""
+    """Whether the command prompt *cmd* is currently taking free-text input.
+
+    `:pattern` in a multi-template session first picks the template to edit
+    from a list ("pick_template"), and only then takes its path as free text
+    ("template" names the one being edited).
+    """
     return (cmd is not None and cmd.get("phase") == "arg"
-            and (cmd.get("verb") in _FREE_TEXT_ARGS or "axis" in cmd))
+            and not cmd.get("pick_template")
+            and (cmd.get("verb") in _FREE_TEXT_ARGS or "axis" in cmd or "template" in cmd))
+
+
+# Characters that make a `:pattern` argument a path rather than the label of a
+# template, in a multi-template session.
+_PATH_CHARS = frozenset("/\\{}*~:")
+
+
+def _looks_like_path(token: str) -> bool:
+    return any(c in _PATH_CHARS for c in token)
 
 
 def format_values(values) -> str:
@@ -638,6 +658,8 @@ _COMMAND_HELP: dict[str, str] = {
     "copy-path":    "copy current image file path to clipboard",
     "copy-cli-command": "copy a juxt command line that reopens this view (axes, values, grid)",
     "reveal":       "show the current image file in the system file manager",
+    "crosshair":    "toggle or set a crosshair through the cursor, across every grid pane  (on / off)",
+    "crosshair-off": "hide the crosshair",
     "dim-missing":  "mark sidebar values with no file at the current position  (on / off)",
     "axis-h":       "lock the primary (←/→) axis to a named axis",
     "axis-v":       "lock the secondary (↑/↓) axis to a named axis",
@@ -655,7 +677,7 @@ _COMMAND_HELP: dict[str, str] = {
     "info":         "toggle the info sidebar",
     "keys":         "toggle the keyboard shortcut sidebar  (Ctrl+Shift+K)",
     "mode":         "switch navigation mode  (tap / seek / pin)",
-    "pattern":      "change the template / source path without restarting  (--keep-subset / --ignore-subset)",
+    "pattern":      "change the template / source path without restarting; with several templates, pick the one to edit  (--keep-subset / --ignore-subset)",
     "quit":         "quit juxt",
     "reload":       "re-detect axes and reload images",
     "settings":     "open ~/.juxt/settings.yaml in the default editor",
@@ -841,12 +863,53 @@ def _window_title(
     return f"juxt | {lead}{path}" + (f" {pins}" if pins else "")
 
 
+def _paint_crosshair(view: QGraphicsView, painter: QPainter, scene_pt: QPointF | None) -> None:
+    """Draw a crosshair through *scene_pt* across the image shown in *view*.
+
+    The lines span the whole image, not just the neighbourhood of the cursor,
+    so a point in one subplot can be read off against subplots that share its
+    x or y axis.  They stop at the image edge and are not drawn at all while
+    the point is off the image.  A light halo under a dark core keeps the
+    lines visible on both light and dark plots.
+    """
+    if scene_pt is None:
+        return
+    rect = view.sceneRect()
+    if rect.isEmpty() or not rect.contains(scene_pt):
+        return
+    img = view.mapFromScene(rect).boundingRect().intersected(view.viewport().rect())
+    if img.isEmpty():
+        return
+    pt = view.mapFromScene(scene_pt)
+    # Pixel centres, so the 1 px core lands on one row/column of pixels.
+    x, y = pt.x() + 0.5, pt.y() + 0.5
+    painter.save()
+    painter.resetTransform()   # switch to viewport pixel coordinates
+    for pen in (QPen(QColor(255, 255, 255, 170), 3), QPen(QColor(0, 0, 0, 220), 1)):
+        painter.setPen(pen)
+        painter.drawLine(QPointF(x, img.top()), QPointF(x, img.bottom() + 1))
+        painter.drawLine(QPointF(img.left(), y), QPointF(img.right() + 1, y))
+    painter.restore()
+
+
+def _set_crosshair_cursor(view: QGraphicsView, on: bool) -> None:
+    """A thin cross while the crosshair is on, the pan hand otherwise.
+
+    The hand drag puts the open hand back on every mouse release, so callers
+    reapply this after a release.
+    """
+    view.viewport().setCursor(Qt.CrossCursor if on else Qt.OpenHandCursor)
+
+
 class _CellView(QGraphicsView):
     """Single-image viewport used inside GridWidget."""
 
     zoomed = Signal(object)  # emits self.transform() after a wheel-zoom
     clicked = Signal()       # emits on mouse press, to claim grid focus
     menu_requested = Signal(object)  # emits the global QPoint of a right-click
+    # Emits the viewport QPoint under the cursor while the crosshair is on,
+    # and None when the cursor leaves the cell.
+    hovered = Signal(object)
 
     def __init__(self, label: str, parent=None):
         scene = QGraphicsScene()
@@ -858,6 +921,12 @@ class _CellView(QGraphicsView):
         self._fit: Literal["image", "height", "width"] | None = None
         self._label_text = label
         self._focused = False
+        # Crosshair: on/off, and the cell + viewport point the cursor is at.
+        # The point is kept in the hovered cell's viewport coordinates and
+        # mapped to the image when painting, so the crosshair stays under the
+        # cursor when a refit or a new image moves the image beneath it.
+        self._crosshair = False
+        self._cross_src: tuple[QGraphicsView, QPoint] | None = None
 
         self.setDragMode(QGraphicsView.ScrollHandDrag)
         self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
@@ -925,6 +994,33 @@ class _CellView(QGraphicsView):
     def fit_off(self):
         self._fit = None
 
+    def set_crosshair(self, on: bool):
+        self._crosshair = on
+        if not on:
+            self._cross_src = None
+        _set_crosshair_cursor(self, on)
+        self.viewport().update()
+
+    def set_crosshair_source(self, src: tuple[QGraphicsView, QPoint] | None):
+        """Show the crosshair at the point *src* (cell, viewport point) is
+        hovering, or hide it with None."""
+        self._cross_src = src
+        self.viewport().update()
+
+    def mouseMoveEvent(self, event):
+        super().mouseMoveEvent(event)
+        if self._crosshair:
+            self.hovered.emit(event.position().toPoint())
+
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        _set_crosshair_cursor(self, self._crosshair)   # the hand drag resets it
+
+    def viewportEvent(self, event):
+        if event.type() == QEvent.Type.Leave and self._crosshair:
+            self.hovered.emit(None)
+        return super().viewportEvent(event)
+
     def wheelEvent(self, event):
         if event.modifiers() & Qt.ControlModifier:
             factor = 1.15 ** (event.angleDelta().y() / 120)
@@ -935,6 +1031,9 @@ class _CellView(QGraphicsView):
             super().wheelEvent(event)
 
     def drawForeground(self, painter: QPainter, _rect):
+        if self._cross_src is not None:
+            src, vp_pt = self._cross_src
+            _paint_crosshair(self, painter, src.mapToScene(vp_pt))
         painter.save()
         painter.resetTransform()   # switch to viewport pixel coordinates
         # Focus accent, matching the :default button border in dialogs.py.
@@ -996,11 +1095,13 @@ class GridWidget(QWidget):
         labels: list[str],
         sharex: bool,
         sharey: bool,
+        crosshair: bool = False,
     ):
         super().__init__()
         self._image_view = image_view
         self._sharex = sharex
         self._sharey = sharey
+        self._crosshair = crosshair
         self._syncing = False
         self._rows = rows
         self._cols = cols
@@ -1026,10 +1127,20 @@ class GridWidget(QWidget):
             cell.zoomed.connect(lambda t, c=cell: self._on_zoom(t, c))
             cell.clicked.connect(lambda i=i: self.focus_requested.emit(i))
             cell.menu_requested.connect(self._image_view.show_image_menu)
+            cell.hovered.connect(lambda pt, c=cell: self._on_hover(pt, c))
+            if crosshair:
+                cell.set_crosshair(True)
 
     def apply_theme(self):
         for cell in self._cells:
             cell.apply_theme()
+
+    def _on_hover(self, pt, source: _CellView):
+        """Project the hovered point into every cell: the panes show
+        congruent plots, so the same image point means the same data point."""
+        src = None if pt is None else (source, pt)
+        for cell in self._cells:
+            cell.set_crosshair_source(src)
 
     # ── sync handlers ─────────────────────────────────────────────────────────
 
@@ -1124,6 +1235,11 @@ class GridWidget(QWidget):
     def set_sharey(self, val: bool):
         self._sharey = val
 
+    def set_crosshair(self, on: bool):
+        self._crosshair = on
+        for cell in self._cells:
+            cell.set_crosshair(on)
+
     def keyPressEvent(self, event):
         self._image_view.keyPressEvent(event)
 
@@ -1173,6 +1289,7 @@ class ImageView(QGraphicsView):
         grid_layout: tuple[int, int] | None = None,
         grid_sharex: bool = True,
         grid_sharey: bool = True,
+        crosshair: bool = False,
     ):
         self._scene = QGraphicsScene()
         super().__init__(self._scene, parent)
@@ -1306,6 +1423,13 @@ class ImageView(QGraphicsView):
         self._grid_sharex: bool = grid_sharex
         self._grid_sharey: bool = grid_sharey
         self._grid_widget: GridWidget | None = None
+
+        # Crosshair through the cursor (:crosshair).  The cursor is kept in
+        # viewport coordinates and mapped to the image when painting, so the
+        # lines stay under it when stepping refits or swaps the image.
+        self._crosshair: bool = False
+        self._cross_pos: QPoint | None = None
+        self.set_crosshair(crosshair)
 
         self._refresh()
 
@@ -1460,7 +1584,8 @@ class ImageView(QGraphicsView):
             self.pos[axis_idx] = self._grid_slots[0]
 
         labels = [all_vals[vi] for vi in self._grid_slots]
-        gw = GridWidget(self, rows, cols, labels, self._grid_sharex, self._grid_sharey)
+        gw = GridWidget(self, rows, cols, labels, self._grid_sharex, self._grid_sharey,
+                        self._crosshair)
         gw.focus_requested.connect(self._grid_set_focus)
         self._grid_widget = gw
         self._refresh_grid()
@@ -1713,8 +1838,10 @@ class ImageView(QGraphicsView):
             pool = _COMMANDS
         else:
             verb = self._cmd["verb"]
-            if "axis" in self._cmd:     # editing the values of one axis
+            if "axis" in self._cmd or "template" in self._cmd:   # free-text editing
                 return []
+            if self._cmd.get("pick_template"):
+                return self._match(q, list(self.config.templates))
             if verb in ("axis-h", "axis-v", "remove-axis", "subset", "values"):
                 pool = list(self.axis_names)
             elif verb == "grid":
@@ -1810,7 +1937,9 @@ class ImageView(QGraphicsView):
 
         if k == Qt.Key_Tab:
             log.debug("_cmd_handle_key: Tab  is_free=%s cmd=%s", is_free, self._cmd)
-            if "axis" in self._cmd:
+            if self._cmd.get("pick_template"):
+                self._pick_template_confirm()
+            elif "axis" in self._cmd:
                 self._complete_subset()
             elif is_free and self._cmd.get("verb") in _AXIS_FIRST_ARGS:
                 self._complete_axis_arg()
@@ -1885,6 +2014,28 @@ class ImageView(QGraphicsView):
                 self._do_subset(axis_idx, parse_values(text))
                 self.state_changed.emit()
                 return True
+            if "template" in self._cmd:
+                label, text = self._cmd["template"], self._cmd["query"]
+                self._cmd = None
+                self._tab_matches = []
+                raw, subset = _split_pattern_flags(text.strip())
+                if raw:
+                    self._do_pattern(raw, subset, label=label)
+                else:
+                    self._flash(f"usage: pattern {label} PATH")
+                self.state_changed.emit()
+                return True
+            if self._cmd.get("pick_template"):
+                q = self._cmd["query"].strip()
+                if " " in q or _looks_like_path(q):
+                    # The whole thing typed in one line: `LABEL PATH`, or a
+                    # path that replaces every template.
+                    self._cmd = None
+                    self._cmd_execute(f"pattern {q}")
+                    self.state_changed.emit()
+                else:
+                    self._pick_template_confirm()
+                return True
             candidates = self._cmd_candidates()
             if self._cmd["phase"] == "verb":
                 if not candidates:
@@ -1920,6 +2071,11 @@ class ImageView(QGraphicsView):
             return True
 
         ch = event.text()
+        if (ch == " " and self._cmd.get("pick_template")
+                and not _looks_like_path(self._cmd["query"])):
+            # A label holds no space either: take it, and edit its path.
+            self._pick_template_confirm()
+            return True
         if ch == " " and self._cmd["phase"] == "verb":
             # A command name never holds a space, so it ends the name: take the
             # best match and move on to its argument, as Enter does.  Commands
@@ -1937,6 +2093,8 @@ class ImageView(QGraphicsView):
                 self._cmd["query"] = q[:caret] + ch + q[caret:]
                 self._cmd["caret"] = caret + 1
                 self._tab_matches = []
+            elif self._cmd.get("pick_template"):
+                self._cmd["query"] += ch      # labels and paths keep their case
             else:
                 self._cmd["query"] += ch.lower()
             self._cmd["cursor"] = 0
@@ -1947,9 +2105,41 @@ class ImageView(QGraphicsView):
 
     def _cmd_open_args(self, verb: str):
         """Switch the command prompt from naming *verb* to typing its argument."""
+        if verb == "pattern" and self.config.templates:
+            # Several templates: pick the one to edit first, then its path.
+            self._cmd = {"phase": "arg", "verb": verb, "query": "", "cursor": 0,
+                         "pick_template": True}
+            self.state_changed.emit()
+            return
         initial = self._pattern_str() if verb == "pattern" else ""
         self._cmd = {"phase": "arg", "verb": verb, "query": initial,
                      "cursor": 0, "caret": len(initial)}
+        self.state_changed.emit()
+
+    def _pick_template_confirm(self):
+        """Take the highlighted template (or the typed label, for a new one)
+        and move on to editing its path."""
+        candidates = self._cmd_candidates()
+        if candidates:
+            label = candidates[max(0, min(self._cmd["cursor"], len(candidates) - 1))]
+        else:
+            label = self._cmd["query"].strip()
+        if label:
+            self._cmd_open_template(label)
+
+    def _cmd_open_template(self, label: str):
+        """Edit the path of the template labelled *label* in the prompt.
+
+        A label the session does not have yet adds a template; its prompt
+        starts from the template of the image on show, which is usually the
+        closest relative of the new one.
+        """
+        known = self.config.templates
+        shown = self.coord().get(self.config.template_axis)
+        base = label if label in known else (shown if shown in known else None)
+        initial = self._pattern_str(base)
+        self._cmd = {"phase": "arg", "verb": "pattern", "template": label,
+                     "query": initial, "cursor": 0, "caret": len(initial)}
         self.state_changed.emit()
 
     def apply_theme(self) -> None:
@@ -2074,6 +2264,18 @@ class ImageView(QGraphicsView):
                     pass
         elif verb == "fullscreen":
             self._toggle_fullscreen()
+        elif verb in ("crosshair", "crosshair-off"):
+            if verb == "crosshair-off":
+                on = False
+            elif not args:
+                on = not self._crosshair
+            elif args[0] in ("on", "off"):
+                on = args[0] == "on"
+            else:
+                self._flash(f"invalid argument: {args[0]!r}  (on / off)")
+                return
+            self.set_crosshair(on)
+            self._flash(f"crosshair {'on' if on else 'off'}")
         elif verb == "mode":
             if args:
                 arg = args[0]
@@ -2133,8 +2335,22 @@ class ImageView(QGraphicsView):
         elif verb == "pattern":
             raw_arg = " ".join(parts[1:]).strip() if len(parts) > 1 else ""
             raw_arg, subset = _split_pattern_flags(raw_arg)
+            label = None
+            if self.config.templates and raw_arg:
+                # `LABEL` edits that template in the prompt, `LABEL PATH` sets
+                # it (a new label adds one); a bare PATH replaces them all.
+                first, _, rest = raw_arg.partition(" ")
+                if not _looks_like_path(first):
+                    known = {k.lower(): k for k in self.config.templates}
+                    label = known.get(first.lower(), first)
+                    raw_arg = rest.strip()
+                    if not raw_arg:
+                        self._cmd_open_template(label)
+                        return
             if raw_arg:
-                self._do_pattern(raw_arg, subset)
+                self._do_pattern(raw_arg, subset, label=label)
+            elif self.config.templates:
+                self._flash("usage: pattern LABEL [PATH]  or  pattern PATH")
             else:
                 self._flash("usage: pattern <path-or-template>")
         elif verb == "axis-h":
@@ -3354,13 +3570,15 @@ class ImageView(QGraphicsView):
             return None
         return complete_path(remote_path, sftp_listdir(self._remote_conn[1]))
 
-    def _pattern_str(self) -> str:
-        """Reconstruct the full pattern string for the current config."""
+    def _pattern_str(self, label: str | None = None) -> str:
+        """Reconstruct the full pattern string for the current config, or for
+        its template labelled *label*."""
+        template = self.config.template if label is None else self.config.templates[label]
         if self.config.remote is not None:
             rc = self.config.remote
             prefix = f"{rc.user}@{rc.host}" if rc.user else rc.host
-            return f"{prefix}:{self.config.template}"
-        return self.config.template
+            return f"{prefix}:{template}"
+        return template
 
     def _pattern_progress_dialog(self, label: str) -> threading.Event:
         """Open the window-modal progress dialogue of `:pattern`; the returned
@@ -3382,8 +3600,13 @@ class ImageView(QGraphicsView):
             _dispose(self._pattern_dlg)
             self._pattern_dlg = None
 
-    def _do_pattern(self, raw: str, subset: str | None = None):
+    def _do_pattern(self, raw: str, subset: str | None = None, label: str | None = None):
         """Change the template/source without restarting juxt.
+
+        With *label*, in a multi-template session, only the template labelled
+        so is replaced (or added, for a new label): the other templates and
+        the axis selecting between them stay, and the axes are merged afresh.
+        Without it, *raw* replaces the whole session.
 
         Runs in three steps: discover the new axes (worker), settle what to
         do with the current subset (:meth:`_on_pattern_found`), then load or
@@ -3410,7 +3633,10 @@ class ImageView(QGraphicsView):
         current = {n: list(vs) for n, vs in zip(self.axis_names, self.axis_values)}
         want = ["keep", "ignore"] if subset in ("gui", "cli", "smart") else [subset]
         # smart compares against every value the old pattern has on disk.
-        old = (self.config.template, self.config.remote) if subset == "smart" else None
+        old = ((self.config.labelled, self.config.remote, self.config.template_axis)
+               if subset == "smart" else None)
+        multi = ((self.config, label) if label is not None and self.config.templates
+                 else None)
         cancel_event = self._pattern_progress_dialog("Detecting axes…")
 
         def _worker():
@@ -3419,7 +3645,7 @@ class ImageView(QGraphicsView):
                     raise _Cancelled()
 
             try:
-                found = self._discover_pattern(raw, current, want, get_pw, _check, old)
+                found = self._discover_pattern(raw, current, want, get_pw, _check, old, multi)
                 found["subset"] = subset
                 self._pattern_found.emit(found)
             except _Cancelled:
@@ -3430,7 +3656,7 @@ class ImageView(QGraphicsView):
         threading.Thread(target=_worker, daemon=True).start()
 
     def _discover_pattern(self, raw: str, current: dict[str, list[str]],
-                          want: list[str], get_pw, check, old=None) -> dict:
+                          want: list[str], get_pw, check, old=None, multi=None) -> dict:
         """Find the axes of pattern *raw*, once per subset choice in *want*.
 
         Runs in the pattern worker.  Returns `{"raw", "options", "conn",
@@ -3438,19 +3664,23 @@ class ImageView(QGraphicsView):
         gives, or to the exception its scan raised.  "keep" is only offered
         for a template sharing a placeholder with *current*; directories,
         YAML configs and wildcards are always scanned afresh.  With *old*,
-        `(template, remote)` of the pattern being replaced, *known* holds
-        every value that pattern has on disk (None if it could not be read).
+        `(labelled templates, remote, template axis)` of the pattern being
+        replaced, *known* holds every value that pattern has on disk (None if
+        it could not be read).  With *multi*, `(config, label)`, *raw* only
+        replaces the template labelled so (see `_discover_template`), and the
+        result also says where to land: on that template.
         """
         from pathlib import Path
         from .detect import (
             _is_remote_pattern, _parse_remote_pattern, _parse_template_names,
             _axes_from_sftp_template, _axes_from_local_template,
-            detect_config, has_bare_wildcard, resolve_wildcard_template,
+            axes_from_templates, detect_config, has_bare_wildcard, resolve_wildcard_template,
         )
         from .config import Config, _auto_keys, load_config
 
         conn: list = [None, None]
         options: dict[str, object] = {}
+        land = None
 
         def _templated(template: str, scan, remote=None) -> None:
             names = _parse_template_names(template)[0]
@@ -3465,7 +3695,11 @@ class ImageView(QGraphicsView):
                 except Exception as e:
                     options[choice] = e
 
-        if _is_remote_pattern(raw):
+        if multi is not None:
+            config, label = multi
+            options = self._discover_template(raw, label, config, current, want, conn, get_pw, check)
+            land = {config.template_axis: label}
+        elif _is_remote_pattern(raw):
             remote_cfg, remote_tmpl = _parse_remote_pattern(raw)
             if '{' not in remote_tmpl:
                 raise ValueError(
@@ -3498,18 +3732,121 @@ class ImageView(QGraphicsView):
         known = None
         if old is not None and not isinstance(options.get("keep", Exception()), Exception):
             check()
-            old_template, old_remote = old
+            old_labelled, old_remote, old_axis = old
             new_remote = options["keep"].remote
+            same_host = (old_remote is None and new_remote is None) or (
+                old_remote is not None and new_remote is not None
+                and (old_remote.host, old_remote.user, old_remote.port)
+                == (new_remote.host, new_remote.user, new_remote.port))
+            sftp = conn[1] if old_remote is not None else None
             try:
-                if old_remote is None and new_remote is None:
-                    known = _axes_from_local_template(old_template)[1]
-                elif (old_remote is not None and new_remote is not None
-                      and (old_remote.host, old_remote.user, old_remote.port)
-                      == (new_remote.host, new_remote.user, new_remote.port)):
-                    known = _axes_from_sftp_template(old_template, conn[1])
+                if not same_host:
+                    pass
+                elif len(old_labelled) > 1:
+                    known = axes_from_templates(old_labelled, sftp=sftp)[1]
+                    known[old_axis] = list(old_labelled)
+                elif old_remote is None:
+                    known = _axes_from_local_template(next(iter(old_labelled.values())))[1]
+                else:
+                    known = _axes_from_sftp_template(next(iter(old_labelled.values())), sftp)
             except Exception as e:
                 log.info(":pattern: could not rescan the old pattern (%s)", e)
-        return {"raw": raw, "options": options, "conn": conn, "known": known}
+        return {"raw": raw, "options": options, "conn": conn, "known": known, "land": land}
+
+    def _discover_template(self, raw: str, label: str, config: Config,
+                           current: dict[str, list[str]], want: list[str],
+                           conn: list, get_pw, check) -> dict[str, object]:
+        """`_discover_pattern` for one template of a multi-template session.
+
+        *raw* becomes the template labelled *label* (a new label adds it),
+        and every template is matched against the filesystem again, to merge
+        their axes as `juxt PATH PATH...` does.  "keep" pins the axes to the
+        values on show, the selector axis included, so the other templates
+        come back as they are; "ignore" scans every template afresh.
+        """
+        from pathlib import Path
+        from .config import _auto_keys, template_placeholders
+        from .detect import (
+            _is_remote_pattern, _numeric_sort, _parse_remote_pattern,
+            axes_from_templates, has_bare_wildcard,
+        )
+
+        same_host = "every template of the session must be on the same host"
+        if _is_remote_pattern(raw):
+            remote_cfg, template = _parse_remote_pattern(raw)
+            cur = config.remote
+            if cur is None or ((cur.host, cur.user, cur.port)
+                               != (remote_cfg.host, remote_cfg.user, remote_cfg.port)):
+                raise ValueError(same_host)
+            remote_cfg = cur   # keeps the key file and port of the session
+        else:
+            if config.remote is not None:
+                raise ValueError(same_host)
+            remote_cfg, template = None, raw
+            if Path(template).is_dir() or template.lower().endswith((".yaml", ".yml")):
+                raise ValueError(f"{raw!r}: a template of several must be a "
+                                 "{placeholder} template, not a directory or YAML config")
+        if has_bare_wildcard(template):
+            raise ValueError(f"{raw!r}: a '*' wildcard cannot be one of several templates")
+        if any(t == template for k, t in config.templates.items() if k != label):
+            raise ValueError("that template is already in the session")
+
+        if remote_cfg is not None:
+            self._pattern_progress.emit(0, 0, "Connecting…")
+            check()
+            from .loader import _connect_sftp
+            conn[0], conn[1] = _connect_sftp(remote_cfg, get_pw)
+            self._pattern_progress.emit(0, 0, "Detecting axes…")
+
+        def scan(labelled: dict[str, str], pins: dict | None):
+            names = set().union(*(template_placeholders(t) for t in labelled.values()))
+            own = {n: v for n, v in (pins or {}).items() if n in names}
+            return axes_from_templates(labelled, own, sftp=conn[1])
+
+        axis = config.template_axis
+        shown = current.get(axis, list(config.templates))
+        options: dict[str, object] = {}
+        for choice in dict.fromkeys(want):
+            check()
+            labels = list(shown if choice == "keep" else config.templates)
+            if label not in labels:
+                labels.append(label)
+            pins = ({n: v for n, v in current.items() if n != axis}
+                    if choice == "keep" else None)
+            try:
+                others = {k: config.templates[k] for k in labels if k != label}
+                resolved, axes = scan(others, pins) if others else ({}, {})
+                # The edited template is pinned to the values on show that
+                # it has on disk.  A pin is taken literally, so pinning it to
+                # values it lacks would invent images; and on an axis where it
+                # has none of them (a new run with other metrics, say) it
+                # brings all of its own instead of coming up empty.
+                mine, mine_axes = scan({label: template}, None)
+                if pins:
+                    own = {n: [v for v in pins[n] if v in vals]
+                           for n, vals in mine_axes.items() if n in pins}
+                    own = {n: v for n, v in own.items() if v}
+                    if own:
+                        mine, mine_axes = scan({label: template}, own)
+                resolved.update(mine)
+                for name, values in mine_axes.items():
+                    merged = axes.setdefault(name, [])
+                    merged += [v for v in values if v not in merged]
+                    if not (pins and name in pins):
+                        axes[name] = _numeric_sort(sorted(merged))
+                if label not in resolved:
+                    raise ValueError(f"template {label!r}: no images found")
+                if axis in axes:
+                    raise ValueError(f"{axis!r} selects the templates, so it cannot be "
+                                     "one of their placeholders too")
+                labels = [k for k in labels if k in resolved]
+                all_axes = {axis: labels, **axes}
+                options[choice] = Config(
+                    template=resolved[labels[0]], axes=all_axes, keys=_auto_keys(all_axes),
+                    remote=remote_cfg, templates=resolved, template_axis=axis)
+            except Exception as e:
+                options[choice] = e
+        return options
 
     def _pattern_abort(self, msg: str | None, conn: list | None = None) -> None:
         """End a `:pattern` run that will not replace the config."""
@@ -3626,8 +3963,9 @@ class ImageView(QGraphicsView):
             self._pattern_abort("pattern unchanged", found["conn"])
             return
         axes = {n: chosen.get(n, vals) for n, vals in keep.axes.items()}
-        self._pattern_load(found, Config(template=keep.template, axes=axes,
-                                         keys=_auto_keys(axes), remote=keep.remote))
+        # replace() rather than a new Config: a multi-template one keeps its
+        # templates and the axis selecting them.
+        self._pattern_load(found, _dataclasses.replace(keep, axes=axes, keys=_auto_keys(axes)))
 
     def _resolve_pattern_choice(self, found: dict, valid: dict, choice: str | None):
         """Go on with the subset *choice* ("keep" / "ignore"), or None to cancel."""
@@ -3685,8 +4023,9 @@ class ImageView(QGraphicsView):
                     raise _Cancelled()
 
             try:
-                self._pattern_result.emit(
-                    self._materialize_pattern(config, conn, _check, reuse_remote))
+                result = self._materialize_pattern(config, conn, _check, reuse_remote)
+                result["land"] = found.get("land")
+                self._pattern_result.emit(result)
             except _Cancelled:
                 self._pattern_result.emit(None)
             except Exception as e:
@@ -3867,6 +4206,12 @@ class ImageView(QGraphicsView):
         self.axis_values = list(new_config.axes.values())
         self.n_axes = len(self.axis_names)
         self.pos = [0] * self.n_axes
+        # After editing one template of several, show that one.
+        for name, value in (payload.get("land") or {}).items():
+            if name in self.axis_names:
+                i = self.axis_names.index(name)
+                if value in self.axis_values[i]:
+                    self.pos[i] = self.axis_values[i].index(value)
         self.prev = None
         self.focus_stack = list(range(self.n_axes))
         self._locked_h = None
@@ -3926,6 +4271,17 @@ class ImageView(QGraphicsView):
             self._grid_widget.fit_off()
             return
         self._fit = None
+
+    def set_crosshair(self, on: bool):
+        """Show or hide the crosshair, in the single view and every grid pane."""
+        self._crosshair = on
+        if not on:
+            self._cross_pos = None
+        _set_crosshair_cursor(self, on)
+        if self._grid_widget is not None:
+            self._grid_widget.set_crosshair(on)
+        self.viewport().update()
+        self.state_changed.emit()
 
     def reset_zoom(self):
         if self._grid_widget is not None:
@@ -3994,8 +4350,10 @@ class ImageView(QGraphicsView):
             return
 
         # Semi-global shortcuts — work in normal mode and selection mode
+        # 0 returns to the view juxt starts in, the fitted image; 100% is
+        # one :zoom 100 away.
         if k == Qt.Key_0 and mods == Qt.NoModifier:
-            self.reset_zoom()
+            self.fit_image()
             return
 
         # Incremental-search intercepts everything while active
@@ -4170,6 +4528,28 @@ class ImageView(QGraphicsView):
 
     def mouseDoubleClickEvent(self, _event):
         self.fit_image()
+
+    def mouseMoveEvent(self, event):
+        super().mouseMoveEvent(event)
+        if self._crosshair:
+            self._cross_pos = event.position().toPoint()
+            # A full repaint, not a scroll blit, so no stale lines linger.
+            self.viewport().update()
+
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        _set_crosshair_cursor(self, self._crosshair)   # the hand drag resets it
+
+    def viewportEvent(self, event):
+        if event.type() == QEvent.Type.Leave and self._cross_pos is not None:
+            self._cross_pos = None
+            self.viewport().update()
+        return super().viewportEvent(event)
+
+    def drawForeground(self, painter: QPainter, rect):
+        super().drawForeground(painter, rect)
+        if self._cross_pos is not None:
+            _paint_crosshair(self, painter, self.mapToScene(self._cross_pos))
 
     def wheelEvent(self, event):
         mods = event.modifiers()
@@ -4461,6 +4841,10 @@ class InfoPanel(QTextEdit):
         sep_html = _sp(self._separator)
 
         inert = view.inert_axes()
+        # The letter that steps each axis, shown next to its name.  Seek mode
+        # has no per-axis letters: there every letter starts a search.
+        axis_key = ({} if view.nav_mode == NavMode.SEEK
+                    else {i: ch for ch, i in view.key_to_axis.items()})
         parts = []
         for i, (name, vals) in enumerate(zip(view.axis_names, view.axis_values)):
             # Every axis, not just the one last moved: a gap is one dict lookup
@@ -4491,10 +4875,13 @@ class InfoPanel(QTextEdit):
                 )
             marker = "▾" if expanded else "▸"
             header = _theme.current().header_dim if i in inert else _theme.current().header
+            muted = _theme.current().muted
+            key_html = (f"&nbsp;<span style='color:{muted}'>({_html.escape(axis_key[i])})</span>"
+                        if i in axis_key else "")
             parts.append(
                 f'<a href="{_axis_href(i)}">'
                 f"<span style='color:{header}'>{marker}&nbsp;{_html.escape(name)}</span>"
-                f'</a>&nbsp;&nbsp;<a href="{_edit_href(i)}">'
+                f'</a>{key_html}&nbsp;&nbsp;<a href="{_edit_href(i)}">'
                 f"<span style='color:{_theme.current().muted}'>[+]</span></a>"
                 f"<br>{val_html}<br><br>"
             )
@@ -4646,8 +5033,7 @@ class ShortcutPanel(QTextEdit):
             ]
 
         view_controls = [
-            ("0", "zoom back to 100%"),
-            ("double-click", "fit the image to the window"),
+            ("0 / double-click", "fit the image to the window"),
             ("drag", "pan"),
             ("wheel", "step the primary (←/→) axis"),
             ("Shift+wheel", "step the secondary (↑/↓) axis"),
@@ -5043,9 +5429,25 @@ class MainWindow(QMainWindow):
                 help_text = ("  ".join(v._tab_matches) if v._tab_matches
                              else f"( {desc} )" if desc else "")
                 caret = v._cmd.get("caret", len(query))
-                if "axis" in v._cmd:
+                if v._cmd.get("pick_template"):
+                    prompt = f":{verb} {query}▌"
+                    if candidates:
+                        hlit = candidates[max(0, min(cursor, len(candidates) - 1))]
+                        desc = v._pattern_str(hlit)
+                    elif query.strip() and " " not in query.strip() and not _looks_like_path(query):
+                        desc = f"add a template labelled {query.strip()!r}"
+                    else:
+                        desc = "pick the template to edit, or give a PATH to replace them all"
+                elif "axis" in v._cmd:
                     head = f":{verb} {v._cmd['axis']}  "
                     prompt = head + self._shown_query(head, query, caret, help_text)
+                elif "template" in v._cmd:
+                    head = f":{verb} {v._cmd['template']}  "
+                    shown = self._shown_query(head, query, caret, help_text)
+                    prompt = head + shown
+                    prompt_html = _sp(head) + placeholder_html(shown)
+                    if v._cmd["template"] not in v.config.templates:
+                        desc = f"new template {v._cmd['template']!r}: give its path"
                 elif verb in _FREE_TEXT_ARGS:
                     head = f":{verb} "
                     shown = self._shown_query(head, query, caret, help_text)

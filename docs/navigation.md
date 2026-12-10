@@ -27,7 +27,7 @@ These bindings work identically regardless of which mode is active.
 | Key | Action |
 |---|---|
 | double-click | Fit image to window |
-| `0` | Reset zoom to 100% |
+| `0` | Fit image to window (`:zoom 100` for 100%) |
 | `Ctrl` + scroll wheel | Zoom in/out, anchored under the cursor |
 | Click + drag | Pan the image |
 | Right-click | Context menu: copy the image path or the image itself |
@@ -37,9 +37,14 @@ These bindings work identically regardless of which mode is active.
 | `Ctrl+Shift+G` | Open the grid builder dialogue |
 | `Ctrl+Shift+C` | Copy the current image path to the clipboard |
 | `Ctrl+Shift+K` | Toggle the shortcut sidebar |
+| `Ctrl+Shift+X` | Toggle the [crosshair](#crosshair) |
 | `Ctrl+C` | Copy the text selected in a sidebar; with nothing selected it cancels a command or value picker ([`sidebar.copy`](ui.md#copying-sidebar-text) `: off` never takes the chord for copying) |
 
-**Fit mode.** juxt starts with the image fitted to the window, and stays in fit mode: the image is fitted again when the window is resized and when you step to an image of a different size. Images of the same size keep the view as it is, so a pan along a fitted height or width survives flipping through congruent plots. Fit mode ends when you zoom (`0`, `:zoom N`, `Ctrl` + scroll wheel) or run `:fit-off`, which leaves the current zoom as it is. `:fit`, `:fit-height`, `:fit-width` or a double-click start it again.
+**Fit mode.** juxt starts with the image fitted to the window, and stays in fit mode: the image is fitted again when the window is resized and when you step to an image of a different size. Images of the same size keep the view as it is, so a pan along a fitted height or width survives flipping through congruent plots. Fit mode ends when you zoom (`:zoom N`, `Ctrl` + scroll wheel) or run `:fit-off`, which leaves the current zoom as it is. `0`, `:fit`, `:fit-height`, `:fit-width` or a double-click start it again.
+
+### Crosshair
+
+`:crosshair` (or `Ctrl+Shift+X`) draws a horizontal and a vertical line through the cursor, spanning the whole image. On a figure whose subplots share an x or y axis, this reads a point in one subplot off against all the others. In grid view the crosshair is projected into every pane at the same image position, so the same data point is marked in each of the congruent plots. The lines follow the cursor while you pan, zoom and step through images, and disappear when it leaves the image. `:crosshair` toggles, `:crosshair on|off` sets, `:crosshair-off` hides it.
 
 ### Other
 
@@ -174,6 +179,8 @@ Press `:` to open command mode. The status bar shows your input and a [fuzzy-fil
 | `:fit-width` | Fit image width to the viewport |
 | `:fit-off` | Stop fitting and keep the current zoom |
 | `:zoom N` | Set zoom to N% (e.g. `:zoom 50`, `:zoom 200`) |
+| `:crosshair [on\|off]` | Toggle or set the [crosshair](#crosshair) (same as `Ctrl+Shift+X`) |
+| `:crosshair-off` | Hide the crosshair |
 | `:fullscreen` | Toggle fullscreen |
 | `:mode tap` | Switch to tap mode |
 | `:mode seek` | Switch to seek mode |
@@ -202,6 +209,7 @@ Press `:` to open command mode. The status bar shows your input and a [fuzzy-fil
 | `:copy-image` | Copy the current image to the clipboard |
 | `:write [PATH]` / `:w [PATH]` | Write the current config to a YAML file; opens a file dialog if PATH is omitted |
 | `:pattern PATH` | Change the template / source path without restarting (see below); `--keep-subset` / `--ignore-subset` decide what happens to the current values |
+| `:pattern LABEL [PATH]` | With [several templates](configuration.md#several-templates-for-plot-types-with-different-axes): edit, set or add the one template labelled `LABEL` |
 | `:subset AXIS [VALUES]` | Edit the values of an axis: delete, reorder, rename or add (see below) |
 | `:subset-interactive` | Pick the values of every axis from those found on disk, one column per axis (see below) |
 | `:values AXIS` | Pick the values of one axis from those found on disk: add or remove (see below) |
@@ -244,6 +252,21 @@ A pattern with no placeholder in common with the current one, a directory, a YAM
 ```
 
 `smart`, `gui` and `cli` scan the new pattern both ways (and `smart` the old one as well) before loading anything, so they take a little longer to start than `keep`.
+
+#### Several templates
+
+In a session opened with [several templates](configuration.md#several-templates-for-plot-types-with-different-axes), `:pattern` first asks which template to edit: the status bar lists their labels, with the path of the highlighted one on the right. Type a few letters and press `Enter`, `Space` or `Tab`, and the prompt opens that template's path for editing, as `:pattern` does for a single template. On `Enter` only that template is replaced; the others and the `template` axis stay, the axes of all of them are merged again, and the view lands on the edited template.
+
+A label the session does not have adds a template. Its prompt starts from the template of the image on show, which is usually a close relative of the new one.
+
+```
+:pattern corr ⏎                                   →  :pattern corr  /data/corr/{metric}/{band}.png▌
+:pattern corr /data/corr-v2/{metric}/{band}.png    set it in one line
+:pattern kendall /data/kendall/{band}.png          add a template labelled kendall
+:pattern /data/snapshot/{date}/{band}.png          a PATH alone replaces every template
+```
+
+The [subset modes](#keeping-the-current-subset) apply to all templates at once: keeping the subset pins every axis, the `template` axis included, to the values on show, so the other templates come back as they were. The edited template is only pinned to the values on show that it actually has. On an axis where it has none of them, for example a new run with other metrics, it brings all of its own values. Every template must be on the same host, and a directory, a YAML config or a `*` wildcard cannot be one of several templates.
 
 Free-text arguments (`:pattern`, `:write`, …) support full cursor editing: `←`/`→` move the caret, `Ctrl+←`/`Ctrl+→` jump a word, `Home`/`End` jump to the ends, `Delete` removes the character at the caret, and `Ctrl+Backspace`/`Ctrl+Delete` remove the word before or after it. A word runs over letters, digits and `_`, so `sm_vs_peatclsm` goes in one stroke. A click in the text puts the caret there. The argument gets the full width of the status bar, apart from a hint on the right. **`Tab`** completes the path: local paths use the filesystem; remote paths use the existing SFTP connection when the typed host matches the current session. For `:remove-value`, `:remove-axis` and `:change-key`, `Tab` completes the axis name instead, and after it (`:remove-value AXIS `) one of that axis's values; several matches are listed on the right.
 
@@ -466,7 +489,9 @@ keybindings:
   Ctrl+Shift+G: grid-dialog
   Ctrl+Shift+C: copy-path
   Ctrl+Shift+K: toggle-keys
+  Ctrl+Shift+X: crosshair
   F11: fullscreen
+  Ctrl+0: zoom 100
   Ctrl+R: reload
 ```
 

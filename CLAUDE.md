@@ -62,11 +62,12 @@ Three navigation modes are available. Switch at runtime with `:mode tap|seek|pin
 | Home/End | Jump to first/last value along the primary axis |
 | 1–9 | Jump to the Nth value along the primary axis |
 | double-click | Fit image to window |
-| `0` | Reset zoom to 100% |
+| `0` | Fit image to window (`:zoom 100` for 100%) |
 | `:` | Open command mode (vim-style) |
 | Ctrl+Shift+H | Toggle status bar |
 | Ctrl+Shift+I | Toggle info sidebar |
 | Ctrl+Shift+G | Open the grid builder dialogue |
+| Ctrl+Shift+X | Toggle the crosshair |
 | Enter | Toggle fullscreen |
 | Escape | Exit fullscreen / cancel command |
 
@@ -82,6 +83,8 @@ Triggered by `:`. Type a command and press Enter to execute; Escape or Backspace
 | `:fit width` / `:fit-width` | Fit image width to viewport |
 | `:fit-off` | Stop fitting; keep the current zoom |
 | `:zoom N` | Set zoom to N% (e.g. `:zoom 50`, `:zoom 200`) |
+| `:crosshair [on\|off]` | Toggle or set a crosshair through the cursor, projected into every grid pane (Ctrl+Shift+X) |
+| `:crosshair-off` | Hide the crosshair |
 | `:fullscreen` | Toggle fullscreen |
 | `:mode tap\|seek\|pin` | Switch navigation mode |
 | `:switch-last` | Toggle between current and previous position (same as Spacebar) |

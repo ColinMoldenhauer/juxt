@@ -15,6 +15,8 @@ from juxt.config import Config, _auto_keys, dump_config, load_config
 from juxt.detect import axes_from_templates, label_templates
 from juxt.loader import coord_jobs
 
+from PySide6.QtCore import Qt
+
 from conftest import make_png
 
 
@@ -503,3 +505,141 @@ class TestViewer:
         for template in view.config.templates.values():
             assert template in cmd
         assert "--template " not in cmd    # the selector axis is not a placeholder
+
+
+# ---------------------------------------------------------------------------
+# :pattern edits one template of several
+# ---------------------------------------------------------------------------
+
+class TestPatternOneTemplate:
+    @pytest.fixture
+    def view(self, multi_config, plot_tree, qtbot):
+        from juxt.loader import preload
+        from juxt.viewer import ImageView
+
+        # A second correlation run, with another metric, to point a template at.
+        for band in BANDS:
+            p = plot_tree / "corr2" / "kendall" / f"{band}.png"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(make_png())
+        self.root = plot_tree.as_posix()
+        v = ImageView(multi_config, preload(multi_config, multi_config.axes), watch=False)
+        qtbot.addWidget(v)
+        return v
+
+    @property
+    def corr2(self):
+        return f"{self.root}/corr2/{{metric}}/{{band}}.png"
+
+    def _type(self, v, qtbot, text):
+        qtbot.keyClicks(v, text)
+
+    def _run(self, v, qtbot, cmd):
+        with qtbot.waitSignal(v.config_changed, timeout=5000):
+            v._cmd_execute(cmd)
+
+    def test_the_prompt_first_offers_the_templates(self, view, qtbot):
+        self._type(view, qtbot, ":pattern ")
+        assert view._cmd.get("pick_template")
+        assert view._cmd_candidates() == ["snapshot", "median", "corr"]
+
+    def test_picking_a_template_prefills_its_path(self, view, qtbot):
+        self._type(view, qtbot, ":pattern med")
+        qtbot.keyClick(view, Qt.Key.Key_Return)
+        assert view._cmd["template"] == "median"
+        assert view._cmd["query"] == view.config.templates["median"]
+        assert view._cmd["caret"] == len(view._cmd["query"])
+
+    def test_space_picks_the_template_too(self, view, qtbot):
+        self._type(view, qtbot, ":pattern corr ")
+        assert view._cmd["template"] == "corr"
+
+    def test_the_path_is_free_text_with_case(self, view, qtbot):
+        self._type(view, qtbot, ":pattern corr ")
+        qtbot.keyClicks(view, "X")
+        assert view._cmd["query"].endswith("X")
+
+    def test_replacing_one_template_keeps_the_others(self, view, qtbot):
+        before = dict(view.config.templates)
+        self._run(view, qtbot, f"pattern corr {self.corr2} --ignore-subset")
+        cfg = view.config
+        assert cfg.templates["corr"] == self.corr2
+        assert {k: cfg.templates[k] for k in ("snapshot", "median")} == \
+               {k: before[k] for k in ("snapshot", "median")}
+        assert cfg.template_axis == "template"
+        assert cfg.axes["template"] == ["snapshot", "median", "corr"]
+        assert cfg.axes["metric"] == ["kendall"]
+
+    def test_lands_on_the_edited_template(self, view, qtbot):
+        self._run(view, qtbot, f"pattern corr {self.corr2} --ignore-subset")
+        assert view.coord()["template"] == "corr"
+
+    def test_the_label_is_matched_without_case(self, view, qtbot):
+        self._run(view, qtbot, f"pattern CORR {self.corr2} --ignore-subset")
+        assert view.config.templates["corr"] == self.corr2
+
+    def test_a_new_label_adds_a_template(self, view, qtbot):
+        self._run(view, qtbot, f"pattern kendall {self.corr2} --ignore-subset")
+        cfg = view.config
+        assert cfg.axes["template"] == ["snapshot", "median", "corr", "kendall"]
+        assert cfg.axes["metric"] == ["kendall", "pearson", "spearman"]
+        assert view.coord()["template"] == "kendall"
+
+    def test_a_new_label_starts_from_the_template_on_show(self, view, qtbot):
+        i = view.axis_names.index("template")
+        view.pos[i] = view.axis_values[i].index("median")
+        self._type(view, qtbot, ":pattern fresh ")
+        assert view._cmd["template"] == "fresh"
+        assert view._cmd["query"] == view.config.templates["median"]
+
+    def test_keep_subset_pins_every_template(self, view, qtbot):
+        view._do_subset(view.axis_names.index("band"), ["L"])
+        qtbot.waitUntil(lambda: view.axis_values[view.axis_names.index("band")] == ["L"])
+        self._run(view, qtbot, f"pattern corr {self.corr2} --keep-subset")
+        assert view.config.axes["band"] == ["L"]
+        assert view.config.templates["corr"] == self.corr2
+
+    def test_a_new_template_with_other_values_keeps_the_subset(self, view, qtbot):
+        """The default (smart) keeps the subset on show although the new
+        template has none of the metrics on show: it brings its own."""
+        view._do_subset(view.axis_names.index("band"), ["L"])
+        qtbot.waitUntil(lambda: view.axis_values[view.axis_names.index("band")] == ["L"])
+        assert view._pattern_subset == "smart"
+        self._run(view, qtbot, f"pattern kendall {self.corr2}")
+        cfg = view.config
+        assert cfg.axes["band"] == ["L"]
+        # The order on show stays; the new template's values come after it.
+        assert cfg.axes["metric"] == ["pearson", "spearman", "kendall"]
+        assert cfg.axes["template"] == ["snapshot", "median", "corr", "kendall"]
+
+    def test_a_bare_path_replaces_every_template(self, view, qtbot):
+        self._run(view, qtbot, f"pattern {self.corr2} --ignore-subset")
+        assert view.config.templates == {}
+        assert view.config.template == self.corr2
+
+    def test_a_template_with_no_images_is_reported(self, view, qtbot):
+        view._cmd_execute(f"pattern corr {self.root}/nowhere/{{metric}}.png --ignore-subset")
+        qtbot.waitUntil(lambda: not view._reload_in_progress, timeout=5000)
+        assert view._flash_msg.startswith("pattern failed")
+        assert "corr" in view.config.templates and view.config.templates["corr"] != self.corr2
+
+    def test_a_remote_template_in_a_local_session_is_refused(self, view, qtbot):
+        view._cmd_execute("pattern corr somehost:/data/{metric}/{band}.png --ignore-subset")
+        qtbot.waitUntil(lambda: not view._reload_in_progress, timeout=5000)
+        assert "same host" in view._flash_msg
+
+    def test_the_status_bar_shows_the_picker_and_the_editor(self, multi_config, qtbot):
+        from juxt.loader import preload
+        from juxt.viewer import MainWindow
+
+        w = MainWindow(multi_config, preload(multi_config, multi_config.axes), watch=False)
+        qtbot.addWidget(w)
+        w.resize(1400, 700)
+        w.show()
+        v = w.view
+        qtbot.keyClicks(v, ":pattern ")
+        w._update_status()
+        assert "snapshot" in w._status_label._full_html
+        qtbot.keyClicks(v, "median ")
+        w._update_status()
+        assert ":pattern median" in w._status_label._full_html.replace("&nbsp;", " ")

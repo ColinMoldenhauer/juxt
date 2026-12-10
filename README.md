@@ -229,6 +229,8 @@ Some commands
 | `:fit height` / `:fit width` | fit to height or width |
 | `:fit-off` | stop fitting, keep the current zoom |
 | `:zoom N` | set zoom to N% |
+| `:pattern [LABEL] PATH` | change the template without restarting; with several templates, `LABEL` picks the one to edit or add |
+| `:crosshair` / `:crosshair-off` | crosshair through the cursor, in every grid pane (`Ctrl+Shift+X`) |
 | `:fullscreen` | toggle fullscreen |
 | `:version` | show the juxt version (`juxt --version` from the shell) |
 | `:mode tap\|seek\|pin` | switch navigation mode |
@@ -250,7 +252,7 @@ To see all available commands, press `Ctrl+Shift+K` or run `:keys`.
 | Key | Action |
 |---|---|
 | double-click | fit image to window |
-| `0` | reset zoom to 100% |
+| `0` | fit image to window |
 | scroll wheel | step forward / backward on the primary axis |
 | `Shift` + scroll wheel | step forward / backward on the secondary axis |
 | `Ctrl` + scroll wheel | zoom (anchored under cursor) |
@@ -267,6 +269,7 @@ To see all available commands, press `Ctrl+Shift+K` or run `:keys`.
 | `Ctrl+Shift+K` | toggle shortcut sidebar  (start open with `--keys`) |
 | `Ctrl+C` | copy the text selected in a sidebar  (otherwise cancels a command / value picker) |
 | `Ctrl+Shift+G` | open the grid builder dialogue |
+| `Ctrl+Shift+X` | toggle the crosshair |
 
 
 ## Advanced CLI Features
