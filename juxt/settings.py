@@ -229,6 +229,7 @@ keybindings:
   Ctrl+Shift+G: grid-dialog        # open the grid builder dialogue
   Ctrl+Shift+C: copy-path          # copy the current image path to the clipboard
   Ctrl+Shift+K: toggle-keys        # toggle the keyboard shortcut sidebar
+  Ctrl+Shift+X: crosshair          # toggle the crosshair through the cursor
   # F11: fullscreen                # example: bind F11 to fullscreen
 """ + _PLACEHOLDERS_SECTION
 
@@ -332,6 +333,7 @@ keybindings:
   Ctrl+Shift+G: grid-dialog
   Ctrl+Shift+C: copy-path
   Ctrl+Shift+K: toggle-keys
+  Ctrl+Shift+X: crosshair
   # F11: fullscreen
 """,
 }
@@ -344,6 +346,7 @@ _DEFAULT_KEYBINDINGS: dict[str, str] = {
     "Ctrl+Shift+G": "grid-dialog",
     "Ctrl+Shift+C": "copy-path",
     "Ctrl+Shift+K": "toggle-keys",
+    "Ctrl+Shift+X": "crosshair",
 }
 
 

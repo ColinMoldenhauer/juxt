@@ -3640,3 +3640,118 @@ class TestStatusBarExtras:
         target = query.index("{date}")
         main_window._on_status_clicked(fm.horizontalAdvance(head + query[:target]) + 1)
         assert main_window.view._cmd["caret"] == target
+
+
+class TestCrosshair:
+    def _move(self, view, x, y):
+        """Hover *view* at viewport point (x, y) without any button held."""
+        from PySide6.QtCore import QEvent, QPointF
+        from PySide6.QtGui import QMouseEvent
+
+        pt = QPointF(x, y)
+        ev = QMouseEvent(QEvent.Type.MouseMove, pt, view.viewport().mapToGlobal(pt),
+                         Qt.MouseButton.NoButton, Qt.MouseButton.NoButton,
+                         Qt.KeyboardModifier.NoModifier)
+        view.mouseMoveEvent(ev)
+
+    def test_command_toggles_and_sets(self, image_view):
+        v = image_view
+        assert v._crosshair is False
+        v._cmd_execute("crosshair")
+        assert v._crosshair is True
+        assert v._flash_msg == "crosshair on"
+        v._cmd_execute("crosshair")
+        assert v._crosshair is False
+        v._cmd_execute("crosshair on")
+        v._cmd_execute("crosshair on")
+        assert v._crosshair is True
+        v._cmd_execute("crosshair off")
+        assert v._crosshair is False
+
+    def test_crosshair_off_command(self, image_view):
+        v = image_view
+        v._cmd_execute("crosshair on")
+        v._cmd_execute("crosshair-off")
+        assert v._crosshair is False
+        assert v._flash_msg == "crosshair off"
+
+    def test_invalid_argument_leaves_state(self, image_view):
+        v = image_view
+        v._cmd_execute("crosshair maybe")
+        assert v._crosshair is False
+        assert "invalid argument" in v._flash_msg
+
+    def test_listed_and_bound_by_default(self):
+        from juxt.settings import _DEFAULT_KEYBINDINGS
+        from juxt.viewer import _CMD_ARGS, _COMMAND_HELP, _COMMANDS
+
+        for cmd in ("crosshair", "crosshair-off"):
+            assert cmd in _COMMANDS and cmd in _COMMAND_HELP
+        assert _CMD_ARGS["crosshair"] == ["on", "off"]
+        assert _DEFAULT_KEYBINDINGS["Ctrl+Shift+X"] == "crosshair"
+
+    def test_hover_tracks_only_while_on(self, image_view):
+        v = image_view
+        self._move(v, 100, 120)
+        assert v._cross_pos is None
+        v._cmd_execute("crosshair on")
+        self._move(v, 100, 120)
+        assert (v._cross_pos.x(), v._cross_pos.y()) == (100, 120)
+        v._cmd_execute("crosshair off")
+        assert v._cross_pos is None
+
+    def test_cursor_is_a_cross_while_on(self, image_view):
+        v = image_view
+        v._cmd_execute("crosshair on")
+        assert v.viewport().cursor().shape() == Qt.CursorShape.CrossCursor
+        v._cmd_execute("crosshair off")
+        assert v.viewport().cursor().shape() == Qt.CursorShape.OpenHandCursor
+
+    def test_lines_span_the_image(self, image_view):
+        """Lines run through the cursor to the image edges, and stop there."""
+        v = image_view
+        v.fit_image()
+        v._cmd_execute("crosshair on")
+        img = v.mapFromScene(v.sceneRect()).boundingRect()
+        cx, cy = img.center().x(), img.center().y()
+        self._move(v, cx, cy)
+        shot = v.viewport().grab().toImage()
+        # Far from the cursor, near the image edges, on each line.
+        on_v = shot.pixelColor(cx, img.top() + 2)
+        on_h = shot.pixelColor(img.left() + 2, cy)
+        plain = shot.pixelColor(cx + 15, cy + 15)
+        assert on_v.lightness() < plain.lightness() - 30
+        assert on_h.lightness() < plain.lightness() - 30
+        # Beyond the image edge the canvas is left alone.
+        assert img.left() > 10   # the fitted square leaves a canvas margin
+        assert shot.pixelColor(img.left() - 5, cy) == shot.pixelColor(img.left() - 5, cy + 15)
+
+    def test_no_lines_off_the_image(self, image_view):
+        v = image_view
+        v.fit_image()
+        v._cmd_execute("crosshair on")
+        self._move(v, 2, 2)   # canvas margin left of the fitted square
+        before = v.viewport().grab().toImage()
+        v._cmd_execute("crosshair off")
+        after = v.viewport().grab().toImage()
+        assert before == after
+
+    def test_grid_panes_share_the_hover_point(self, image_view):
+        v = image_view
+        v._cmd_execute("crosshair on")
+        v._cmd_execute("grid sensor")
+        cells = v._grid_widget._cells
+        assert len(cells) == 2 and all(c._crosshair for c in cells)
+        cells[0].hovered.emit(cells[0].viewport().rect().center())
+        assert all(c._cross_src is not None and c._cross_src[0] is cells[0]
+                   for c in cells)
+        cells[0].hovered.emit(None)
+        assert all(c._cross_src is None for c in cells)
+
+    def test_toggle_reaches_an_open_grid(self, image_view):
+        v = image_view
+        v._cmd_execute("grid sensor")
+        v._cmd_execute("crosshair on")
+        assert all(c._crosshair for c in v._grid_widget._cells)
+        v._cmd_execute("crosshair off")
+        assert not any(c._crosshair for c in v._grid_widget._cells)

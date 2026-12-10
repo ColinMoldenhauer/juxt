@@ -16,7 +16,9 @@ from enum import IntEnum
 from pathlib import Path
 from typing import Literal
 
-from PySide6.QtCore import QEvent, Qt, QFileSystemWatcher, QRectF, QTimer, QUrl, Signal
+from PySide6.QtCore import (
+    QEvent, Qt, QFileSystemWatcher, QPoint, QPointF, QRectF, QTimer, QUrl, Signal,
+)
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
@@ -523,6 +525,8 @@ _COMMANDS = [
     "copy-cli-command",
     "copy-image",
     "copy-path",
+    "crosshair",
+    "crosshair-off",
     "dim-missing",
     "fit",
     "fit-height",
@@ -571,6 +575,7 @@ _CMD_ARGS: dict[str, list[str]] = {
     "axis-h": [],
     "axis-v": [],
     "change-key": [],
+    "crosshair": ["on", "off"],
     "dim-missing": ["on", "off"],
     "grid": [],
     "grid-layout": [],
@@ -638,6 +643,8 @@ _COMMAND_HELP: dict[str, str] = {
     "copy-path":    "copy current image file path to clipboard",
     "copy-cli-command": "copy a juxt command line that reopens this view (axes, values, grid)",
     "reveal":       "show the current image file in the system file manager",
+    "crosshair":    "toggle or set a crosshair through the cursor, across every grid pane  (on / off)",
+    "crosshair-off": "hide the crosshair",
     "dim-missing":  "mark sidebar values with no file at the current position  (on / off)",
     "axis-h":       "lock the primary (←/→) axis to a named axis",
     "axis-v":       "lock the secondary (↑/↓) axis to a named axis",
@@ -841,12 +848,53 @@ def _window_title(
     return f"juxt | {lead}{path}" + (f" {pins}" if pins else "")
 
 
+def _paint_crosshair(view: QGraphicsView, painter: QPainter, scene_pt: QPointF | None) -> None:
+    """Draw a crosshair through *scene_pt* across the image shown in *view*.
+
+    The lines span the whole image, not just the neighbourhood of the cursor,
+    so a point in one subplot can be read off against subplots that share its
+    x or y axis.  They stop at the image edge and are not drawn at all while
+    the point is off the image.  A light halo under a dark core keeps the
+    lines visible on both light and dark plots.
+    """
+    if scene_pt is None:
+        return
+    rect = view.sceneRect()
+    if rect.isEmpty() or not rect.contains(scene_pt):
+        return
+    img = view.mapFromScene(rect).boundingRect().intersected(view.viewport().rect())
+    if img.isEmpty():
+        return
+    pt = view.mapFromScene(scene_pt)
+    # Pixel centres, so the 1 px core lands on one row/column of pixels.
+    x, y = pt.x() + 0.5, pt.y() + 0.5
+    painter.save()
+    painter.resetTransform()   # switch to viewport pixel coordinates
+    for pen in (QPen(QColor(255, 255, 255, 170), 3), QPen(QColor(0, 0, 0, 220), 1)):
+        painter.setPen(pen)
+        painter.drawLine(QPointF(x, img.top()), QPointF(x, img.bottom() + 1))
+        painter.drawLine(QPointF(img.left(), y), QPointF(img.right() + 1, y))
+    painter.restore()
+
+
+def _set_crosshair_cursor(view: QGraphicsView, on: bool) -> None:
+    """A thin cross while the crosshair is on, the pan hand otherwise.
+
+    The hand drag puts the open hand back on every mouse release, so callers
+    reapply this after a release.
+    """
+    view.viewport().setCursor(Qt.CrossCursor if on else Qt.OpenHandCursor)
+
+
 class _CellView(QGraphicsView):
     """Single-image viewport used inside GridWidget."""
 
     zoomed = Signal(object)  # emits self.transform() after a wheel-zoom
     clicked = Signal()       # emits on mouse press, to claim grid focus
     menu_requested = Signal(object)  # emits the global QPoint of a right-click
+    # Emits the viewport QPoint under the cursor while the crosshair is on,
+    # and None when the cursor leaves the cell.
+    hovered = Signal(object)
 
     def __init__(self, label: str, parent=None):
         scene = QGraphicsScene()
@@ -858,6 +906,12 @@ class _CellView(QGraphicsView):
         self._fit: Literal["image", "height", "width"] | None = None
         self._label_text = label
         self._focused = False
+        # Crosshair: on/off, and the cell + viewport point the cursor is at.
+        # The point is kept in the hovered cell's viewport coordinates and
+        # mapped to the image when painting, so the crosshair stays under the
+        # cursor when a refit or a new image moves the image beneath it.
+        self._crosshair = False
+        self._cross_src: tuple[QGraphicsView, QPoint] | None = None
 
         self.setDragMode(QGraphicsView.ScrollHandDrag)
         self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
@@ -925,6 +979,33 @@ class _CellView(QGraphicsView):
     def fit_off(self):
         self._fit = None
 
+    def set_crosshair(self, on: bool):
+        self._crosshair = on
+        if not on:
+            self._cross_src = None
+        _set_crosshair_cursor(self, on)
+        self.viewport().update()
+
+    def set_crosshair_source(self, src: tuple[QGraphicsView, QPoint] | None):
+        """Show the crosshair at the point *src* (cell, viewport point) is
+        hovering, or hide it with None."""
+        self._cross_src = src
+        self.viewport().update()
+
+    def mouseMoveEvent(self, event):
+        super().mouseMoveEvent(event)
+        if self._crosshair:
+            self.hovered.emit(event.position().toPoint())
+
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        _set_crosshair_cursor(self, self._crosshair)   # the hand drag resets it
+
+    def viewportEvent(self, event):
+        if event.type() == QEvent.Type.Leave and self._crosshair:
+            self.hovered.emit(None)
+        return super().viewportEvent(event)
+
     def wheelEvent(self, event):
         if event.modifiers() & Qt.ControlModifier:
             factor = 1.15 ** (event.angleDelta().y() / 120)
@@ -935,6 +1016,9 @@ class _CellView(QGraphicsView):
             super().wheelEvent(event)
 
     def drawForeground(self, painter: QPainter, _rect):
+        if self._cross_src is not None:
+            src, vp_pt = self._cross_src
+            _paint_crosshair(self, painter, src.mapToScene(vp_pt))
         painter.save()
         painter.resetTransform()   # switch to viewport pixel coordinates
         # Focus accent, matching the :default button border in dialogs.py.
@@ -996,11 +1080,13 @@ class GridWidget(QWidget):
         labels: list[str],
         sharex: bool,
         sharey: bool,
+        crosshair: bool = False,
     ):
         super().__init__()
         self._image_view = image_view
         self._sharex = sharex
         self._sharey = sharey
+        self._crosshair = crosshair
         self._syncing = False
         self._rows = rows
         self._cols = cols
@@ -1026,10 +1112,20 @@ class GridWidget(QWidget):
             cell.zoomed.connect(lambda t, c=cell: self._on_zoom(t, c))
             cell.clicked.connect(lambda i=i: self.focus_requested.emit(i))
             cell.menu_requested.connect(self._image_view.show_image_menu)
+            cell.hovered.connect(lambda pt, c=cell: self._on_hover(pt, c))
+            if crosshair:
+                cell.set_crosshair(True)
 
     def apply_theme(self):
         for cell in self._cells:
             cell.apply_theme()
+
+    def _on_hover(self, pt, source: _CellView):
+        """Project the hovered point into every cell: the panes show
+        congruent plots, so the same image point means the same data point."""
+        src = None if pt is None else (source, pt)
+        for cell in self._cells:
+            cell.set_crosshair_source(src)
 
     # ── sync handlers ─────────────────────────────────────────────────────────
 
@@ -1124,6 +1220,11 @@ class GridWidget(QWidget):
     def set_sharey(self, val: bool):
         self._sharey = val
 
+    def set_crosshair(self, on: bool):
+        self._crosshair = on
+        for cell in self._cells:
+            cell.set_crosshair(on)
+
     def keyPressEvent(self, event):
         self._image_view.keyPressEvent(event)
 
@@ -1173,6 +1274,7 @@ class ImageView(QGraphicsView):
         grid_layout: tuple[int, int] | None = None,
         grid_sharex: bool = True,
         grid_sharey: bool = True,
+        crosshair: bool = False,
     ):
         self._scene = QGraphicsScene()
         super().__init__(self._scene, parent)
@@ -1306,6 +1408,13 @@ class ImageView(QGraphicsView):
         self._grid_sharex: bool = grid_sharex
         self._grid_sharey: bool = grid_sharey
         self._grid_widget: GridWidget | None = None
+
+        # Crosshair through the cursor (:crosshair).  The cursor is kept in
+        # viewport coordinates and mapped to the image when painting, so the
+        # lines stay under it when stepping refits or swaps the image.
+        self._crosshair: bool = False
+        self._cross_pos: QPoint | None = None
+        self.set_crosshair(crosshair)
 
         self._refresh()
 
@@ -1460,7 +1569,8 @@ class ImageView(QGraphicsView):
             self.pos[axis_idx] = self._grid_slots[0]
 
         labels = [all_vals[vi] for vi in self._grid_slots]
-        gw = GridWidget(self, rows, cols, labels, self._grid_sharex, self._grid_sharey)
+        gw = GridWidget(self, rows, cols, labels, self._grid_sharex, self._grid_sharey,
+                        self._crosshair)
         gw.focus_requested.connect(self._grid_set_focus)
         self._grid_widget = gw
         self._refresh_grid()
@@ -2074,6 +2184,18 @@ class ImageView(QGraphicsView):
                     pass
         elif verb == "fullscreen":
             self._toggle_fullscreen()
+        elif verb in ("crosshair", "crosshair-off"):
+            if verb == "crosshair-off":
+                on = False
+            elif not args:
+                on = not self._crosshair
+            elif args[0] in ("on", "off"):
+                on = args[0] == "on"
+            else:
+                self._flash(f"invalid argument: {args[0]!r}  (on / off)")
+                return
+            self.set_crosshair(on)
+            self._flash(f"crosshair {'on' if on else 'off'}")
         elif verb == "mode":
             if args:
                 arg = args[0]
@@ -3927,6 +4049,17 @@ class ImageView(QGraphicsView):
             return
         self._fit = None
 
+    def set_crosshair(self, on: bool):
+        """Show or hide the crosshair, in the single view and every grid pane."""
+        self._crosshair = on
+        if not on:
+            self._cross_pos = None
+        _set_crosshair_cursor(self, on)
+        if self._grid_widget is not None:
+            self._grid_widget.set_crosshair(on)
+        self.viewport().update()
+        self.state_changed.emit()
+
     def reset_zoom(self):
         if self._grid_widget is not None:
             self._grid_widget.reset_zoom()
@@ -4170,6 +4303,28 @@ class ImageView(QGraphicsView):
 
     def mouseDoubleClickEvent(self, _event):
         self.fit_image()
+
+    def mouseMoveEvent(self, event):
+        super().mouseMoveEvent(event)
+        if self._crosshair:
+            self._cross_pos = event.position().toPoint()
+            # A full repaint, not a scroll blit, so no stale lines linger.
+            self.viewport().update()
+
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        _set_crosshair_cursor(self, self._crosshair)   # the hand drag resets it
+
+    def viewportEvent(self, event):
+        if event.type() == QEvent.Type.Leave and self._cross_pos is not None:
+            self._cross_pos = None
+            self.viewport().update()
+        return super().viewportEvent(event)
+
+    def drawForeground(self, painter: QPainter, rect):
+        super().drawForeground(painter, rect)
+        if self._cross_pos is not None:
+            _paint_crosshair(self, painter, self.mapToScene(self._cross_pos))
 
     def wheelEvent(self, event):
         mods = event.modifiers()
