@@ -195,6 +195,26 @@ class TestLoadImages:
         assert sorted(out) == [(i,) for i in range(20)]
         assert not any(isinstance(pm, MissingPixmap) for pm in out.values())
 
+    def test_keys_naming_one_file_share_one_decode(self, qtbot, files, monkeypatch):
+        import juxt.loader as loader
+
+        decoded = []
+        real_qimage = loader.QImage
+
+        def counting_qimage(path):
+            decoded.append(path)
+            return real_qimage(path)
+
+        monkeypatch.setattr(loader, "QImage", counting_qimage)
+        jobs = [((i, j), files[i], files[i]) for i in range(3) for j in range(50)]
+        jobs += [((9, j), None, "gone.png") for j in range(50)]
+        calls = []
+        out = loader.load_images(jobs, lambda i, n: calls.append((i, n)))
+        assert len(out) == 200
+        assert sorted(decoded) == sorted(files[:3])
+        assert all(out[(i, j)] is out[(i, 0)] for i in (0, 1, 2, 9) for j in range(50))
+        assert calls[-1] == (200, 200)
+
     def test_missing_and_unreadable_get_the_placeholder(self, qtbot, tmp_path):
         from juxt.loader import MissingPixmap, load_images
 
