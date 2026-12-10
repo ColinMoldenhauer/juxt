@@ -69,6 +69,7 @@ from .loader import (
     mark_cache_used,
     preload,
     preload_remote,
+    RemoteConnectionLost,
     remote_cache_root,
     set_remote_cache_days,
     set_threads,
@@ -1165,8 +1166,15 @@ def main():
             _pw_cache[0] = dlg.textValue() if ok else None
             return _pw_cache[0]
 
-        pixmaps, remote_tmpdir, remote_mtimes = preload_remote(
-            config, config.axes, config.remote, on_progress, get_password)
+        try:
+            pixmaps, remote_tmpdir, remote_mtimes = preload_remote(
+                config, config.axes, config.remote, on_progress, get_password)
+        except Exception as e:
+            progress.close()
+            print(f"Error: {e}", file=sys.stderr)
+            if isinstance(e, RemoteConnectionLost) and settings.remote_cache_days > 0:
+                print("Open what is in the download cache with --cached.", file=sys.stderr)
+            sys.exit(1)
     else:
         pixmaps = preload(config, config.axes, on_progress)
         if args.cached:

@@ -50,6 +50,14 @@ _MAX_AUTO_THREADS = 8
 # SFTP channels opened on one SSH connection.  OpenSSH allows 10 sessions per
 # connection by default (MaxSessions), and the session holds one already.
 _MAX_SFTP_CHANNELS = 6
+# A link can die without closing the connection (sleep, VPN or Wi-Fi drop, a
+# tunnel whose far end is gone): requests then go unanswered rather than fail.
+# Seconds to wait for a TCP connection or for the server's reply to one SFTP
+# request before taking the link for lost, and between SSH keepalives, which
+# keep NAT and firewall state for an idle connection from expiring.
+_CONNECT_TIMEOUT = 10
+_REQUEST_TIMEOUT = 30
+_KEEPALIVE_INTERVAL = 15
 
 
 def set_threads(n: int) -> None:
@@ -248,7 +256,8 @@ def _connect_sftp(
         c = paramiko.SSHClient()
         c.load_system_host_keys()
         c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        kw: dict = {"hostname": host, "port": port}
+        kw: dict = {"hostname": host, "port": port, "timeout": _CONNECT_TIMEOUT,
+                    "channel_timeout": _REQUEST_TIMEOUT}
         if user:
             kw["username"] = user
         if password:
@@ -256,6 +265,7 @@ def _connect_sftp(
         elif key:
             kw["key_filename"] = str(Path(key).expanduser())
         c.connect(**kw)
+        c.get_transport().set_keepalive(_KEEPALIVE_INTERVAL)
         return c
 
     try:
@@ -269,6 +279,7 @@ def _connect_sftp(
             raise paramiko.AuthenticationException("No password provided")
         client = _make_client(password=pw)
     sftp = client.open_sftp()
+    sftp.get_channel().settimeout(_REQUEST_TIMEOUT)
     log.info("Connected to %s via SFTP", host)
     return client, sftp
 
@@ -429,7 +440,18 @@ def _link_down(ch) -> bool:
 
 
 def _check_link(ch, err: BaseException) -> None:
-    """Raise :class:`RemoteConnectionLost` (from *err*) if *ch*'s link is down."""
+    """Raise :class:`RemoteConnectionLost` (from *err*) if *ch*'s link is down.
+
+    A request that timed out counts as a lost link too.  The connection is
+    then closed, so whoever uses it next reconnects rather than waiting out
+    the timeout again on a link that still looks open.
+    """
+    if isinstance(err, TimeoutError):
+        try:
+            ch.get_channel().get_transport().close()
+        except Exception:
+            pass
+        raise RemoteConnectionLost(f"no reply from the server in {_REQUEST_TIMEOUT}s") from err
     if _link_down(ch):
         raise RemoteConnectionLost(f"connection lost: {err}") from err
 
@@ -440,13 +462,29 @@ def _sftp_channels(sftp) -> list:
     channels = [sftp]
     want = min(threads(), _MAX_SFTP_CHANNELS)
     try:
-        import paramiko
         transport = sftp.get_channel().get_transport()
+    except AttributeError:      # a stand-in client
+        return channels
+    import paramiko
+    try:
         while len(channels) < want:
-            channels.append(paramiko.SFTPClient.from_transport(transport))
-    except Exception as e:      # stand-in clients, MaxSessions reached, …
+            ch = paramiko.SFTPClient.from_transport(transport)
+            ch.get_channel().settimeout(_REQUEST_TIMEOUT)
+            channels.append(ch)
+    except paramiko.ChannelException as e:      # refused: MaxSessions reached
         if len(channels) == 1:
             log.debug("Downloading over one SFTP channel (%s)", e)
+    except Exception as e:      # no answer in time, or the session is gone
+        for ch in channels[1:]:
+            try:
+                ch.close()
+            except Exception:
+                pass
+        try:
+            transport.close()
+        except Exception:
+            pass
+        raise RemoteConnectionLost(f"connection lost: {e}") from e
     return channels
 
 

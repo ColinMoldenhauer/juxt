@@ -3339,7 +3339,7 @@ class ImageView(QGraphicsView):
 
     def _complete_path_remote(self, prefix: str):
         """Complete a `host:/path` prefix over the session's SFTP connection."""
-        if self.config.remote is None or self._remote_conn[1] is None:
+        if self.config.remote is None or self._remote_conn[1] is None or self._remote_offline:
             return None
         from .detect import _parse_remote_pattern
         try:
