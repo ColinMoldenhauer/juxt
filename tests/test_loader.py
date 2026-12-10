@@ -301,6 +301,65 @@ class TestRemoteCache:
         again = fetch_remote(self._jobs(remote), cache, sftp, mtimes, skip_unchanged=True)
         assert again[(0,)][0] == again[(1,)][0] == "same"
 
+    class _Channel:
+        """Stand-in paramiko channel: `closed` once the link is down."""
+        closed = False
+
+        def get_transport(self):
+            return None if self.closed else type("T", (), {"is_active": lambda s: True})()
+
+    def _breaking_sftp(self, fail_on: str):
+        """A stand-in whose *fail_on* ("stat" or "get") raises as paramiko
+        does once the connection has gone."""
+        chan = self._Channel()
+        sftp = self._SFTP()
+        sftp.get_channel = lambda: chan
+        orig = getattr(sftp, fail_on)
+
+        def broken(*a):
+            if chan.closed:
+                raise OSError("Socket is closed")
+            return orig(*a)
+        setattr(sftp, fail_on, broken)
+        return sftp, chan
+
+    @pytest.mark.parametrize("fail_on", ["stat", "get"])
+    def test_lost_connection_raises_instead_of_missing(self, remote, tmp_path, fail_on):
+        from juxt.loader import RemoteConnectionLost, fetch_remote
+
+        sftp, chan = self._breaking_sftp(fail_on)
+        cache = tmp_path / "cache"
+        chan.closed = True
+        with pytest.raises(RemoteConnectionLost):
+            fetch_remote(self._jobs(remote, ("A", "B")), str(cache), sftp, {})
+        leftovers = [f for _d, _s, fs in os.walk(cache) for f in fs if f.endswith(".part")]
+        assert leftovers == []
+
+    def test_absent_file_is_still_missing_while_connected(self, remote, tmp_path):
+        from juxt.loader import fetch_remote
+
+        sftp, _chan = self._breaking_sftp("stat")
+        got = fetch_remote(self._jobs(remote), str(tmp_path / "cache"), sftp, {})
+        assert [got[(i,)][0] for i in range(3)] == ["fetched", "fetched", "missing"]
+
+    def test_lost_connection_poll_keeps_mtimes(self, remote, tmp_path):
+        """poll_remote_with_sftp over a dead link raises and forgets nothing,
+        so the next poll after a reconnect finds the files unchanged."""
+        from juxt.loader import RemoteConnectionLost, poll_remote_with_sftp
+
+        sftp, chan = self._breaking_sftp("stat")
+        template = (remote / "{s}.png").as_posix()
+        axes = {"s": ["A", "B"]}
+        cache, mtimes = str(tmp_path / "cache"), {}
+        poll_remote_with_sftp(template, axes, cache, sftp, mtimes)
+        known = dict(mtimes)
+        chan.closed = True
+        with pytest.raises(RemoteConnectionLost):
+            poll_remote_with_sftp(template, axes, cache, sftp, mtimes)
+        assert mtimes == known
+        chan.closed = False
+        assert poll_remote_with_sftp(template, axes, cache, sftp, mtimes) == []
+
     def test_download_dir_outlives_the_session_unless_disabled(self, monkeypatch, tmp_path):
         from juxt.config import RemoteConfig
         from juxt.loader import remote_download_dir, set_remote_cache_days

@@ -1237,6 +1237,8 @@ class ImageView(QGraphicsView):
         self._get_password: object = get_password
         self._poll_interval: int = poll_interval if poll_interval > 0 else 5
         self._poll_in_progress: bool = False
+        # The last remote poll failed; set until one succeeds again.
+        self._remote_offline: bool = False
         self._reload_in_progress: bool = False
         self._busy_label: str | None = None       # status-bar text while _reload_in_progress
         # The value picker's search of the disk is running (it shows its own
@@ -2586,26 +2588,20 @@ class ImageView(QGraphicsView):
                 _poll()
 
         def _poll():
-            # Lazily connect; reconnect whenever the session is dead
-            if conn[1] is None:
-                try:
-                    from .loader import _connect_sftp
-                    conn[0], conn[1] = _connect_sftp(config.remote, get_pw)
-                except Exception as e:
-                    self._poll_result.emit(e)
-                    return
             try:
+                # Connects lazily, and again whenever the connection has died
+                sftp = _shared_sftp(conn, config.remote, get_pw)
                 from .loader import poll_remote_with_sftp
-                changed = poll_remote_with_sftp(
-                    config.template, config.axes, tmpdir, conn[1], mtimes)
+                changed = poll_remote_with_sftp(config, config.axes, tmpdir, sftp, mtimes)
                 self._poll_result.emit((gen, changed))
             except Exception as e:
-                # Session likely dead — clear so next poll reconnects
-                try:
-                    conn[1].close()
-                    conn[0].close()
-                except Exception:
-                    pass
+                # Session likely dead: clear it so the next poll reconnects
+                for c in conn[::-1]:
+                    try:
+                        if c is not None:
+                            c.close()
+                    except Exception:
+                        pass
                 conn[0], conn[1] = None, None
                 self._poll_result.emit(e)
 
@@ -2614,9 +2610,20 @@ class ImageView(QGraphicsView):
     def _apply_remote_poll(self, result: object):
         self._poll_in_progress = False
         if isinstance(result, Exception):
-            log.warning("Remote poll failed: %s", result)
-            self._flash(f"poll failed: {result}")
+            # The images in memory stay as they are; every poll retries.
+            # Say so once, not on every failed poll.
+            if not self._remote_offline:
+                self._remote_offline = True
+                log.warning("Remote poll failed, retrying every %ds: %s",
+                            self._poll_interval, result)
+                self._flash(f"remote unreachable, keeping the images loaded ({result})", 5000)
+            else:
+                log.debug("Remote poll failed again: %s", result)
             return
+        if self._remote_offline:
+            self._remote_offline = False
+            log.info("Remote reachable again")
+            self._flash("remote reachable again")
         # result is (gen, list[(key, local_path|None)]) for changed files only.
         # local_path is None when the remote file was deleted or moved.
         # Decode QPixmaps here on the main thread (Qt requirement).
@@ -3842,6 +3849,7 @@ class ImageView(QGraphicsView):
         except Exception:
             pass
         self._remote_conn = new_conn
+        self._remote_offline = False
         self._remote_tmpdir = new_tmpdir
         self._remote_mtimes = new_mtimes
 
