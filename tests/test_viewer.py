@@ -3755,3 +3755,29 @@ class TestCrosshair:
         assert all(c._crosshair for c in v._grid_widget._cells)
         v._cmd_execute("crosshair off")
         assert not any(c._crosshair for c in v._grid_widget._cells)
+
+
+class TestSidebarAxisKeys:
+    def _text(self, view, qtbot):
+        from juxt.viewer import InfoPanel
+
+        panel = InfoPanel()
+        qtbot.addWidget(panel)
+        panel.refresh(view)
+        return panel.toPlainText()
+
+    def test_header_shows_the_axis_letter(self, image_view, qtbot):
+        text = self._text(image_view, qtbot)
+        for ch, i in image_view.key_to_axis.items():
+            assert f"{image_view.axis_names[i]} ({ch})" in text
+
+    def test_seek_mode_shows_no_letters(self, image_view, qtbot):
+        image_view._cmd_execute("mode seek")
+        text = self._text(image_view, qtbot)
+        for ch, i in image_view.key_to_axis.items():
+            assert f"{image_view.axis_names[i]} ({ch})" not in text
+
+    def test_change_key_moves_the_letter(self, image_view, qtbot):
+        name = image_view.axis_names[0]
+        image_view._cmd_execute(f"change-key {name} x")
+        assert f"{name} (x)" in self._text(image_view, qtbot)

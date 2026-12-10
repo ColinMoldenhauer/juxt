@@ -4616,6 +4616,10 @@ class InfoPanel(QTextEdit):
         sep_html = _sp(self._separator)
 
         inert = view.inert_axes()
+        # The letter that steps each axis, shown next to its name.  Seek mode
+        # has no per-axis letters: there every letter starts a search.
+        axis_key = ({} if view.nav_mode == NavMode.SEEK
+                    else {i: ch for ch, i in view.key_to_axis.items()})
         parts = []
         for i, (name, vals) in enumerate(zip(view.axis_names, view.axis_values)):
             # Every axis, not just the one last moved: a gap is one dict lookup
@@ -4646,10 +4650,13 @@ class InfoPanel(QTextEdit):
                 )
             marker = "▾" if expanded else "▸"
             header = _theme.current().header_dim if i in inert else _theme.current().header
+            muted = _theme.current().muted
+            key_html = (f"&nbsp;<span style='color:{muted}'>({_html.escape(axis_key[i])})</span>"
+                        if i in axis_key else "")
             parts.append(
                 f'<a href="{_axis_href(i)}">'
                 f"<span style='color:{header}'>{marker}&nbsp;{_html.escape(name)}</span>"
-                f'</a>&nbsp;&nbsp;<a href="{_edit_href(i)}">'
+                f'</a>{key_html}&nbsp;&nbsp;<a href="{_edit_href(i)}">'
                 f"<span style='color:{_theme.current().muted}'>[+]</span></a>"
                 f"<br>{val_html}<br><br>"
             )
