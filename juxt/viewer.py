@@ -638,7 +638,7 @@ _COMMAND_HELP: dict[str, str] = {
     "copy-path":    "copy current image file path to clipboard",
     "copy-cli-command": "copy a juxt command line that reopens this view (axes, values, grid)",
     "reveal":       "show the current image file in the system file manager",
-    "dim-missing":  "dim sidebar values with no file on the last-moved axis  (on / off)",
+    "dim-missing":  "mark sidebar values with no file at the current position  (on / off)",
     "axis-h":       "lock the primary (←/→) axis to a named axis",
     "axis-v":       "lock the secondary (↑/↓) axis to a named axis",
     "fit":          "fit image to window",
