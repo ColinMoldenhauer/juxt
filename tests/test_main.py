@@ -779,3 +779,36 @@ class TestMayPrompt:
         assert not _may_prompt(self._args(f"{tmp_path}/{{s}}.png"))
         assert not _may_prompt(self._args("host:/data/{s}.png"))
         assert _may_prompt(self._args("host:/data"))
+
+
+class TestParamikoErrorsToDebug:
+    """paramiko's connection tracebacks are kept out of the terminal unless
+    juxt logs at DEBUG level, where they show as DEBUG records."""
+
+    @staticmethod
+    def _record(name, level):
+        import logging
+        return logging.LogRecord(name, level, __file__, 1, "Exception (client): x", None, None)
+
+    def test_errors_dropped_by_default(self):
+        import logging
+        from juxt.__main__ import _ParamikoErrorsToDebug
+        f = _ParamikoErrorsToDebug(debug=False)
+        assert not f.filter(self._record("paramiko.transport", logging.ERROR))
+
+    def test_errors_kept_as_debug_when_debugging(self):
+        import logging
+        from juxt.__main__ import _ParamikoErrorsToDebug
+        f = _ParamikoErrorsToDebug(debug=True)
+        rec = self._record("paramiko.transport", logging.ERROR)
+        assert f.filter(rec)
+        assert (rec.levelno, rec.levelname) == (logging.DEBUG, "DEBUG")
+
+    def test_other_records_untouched(self):
+        import logging
+        from juxt.__main__ import _ParamikoErrorsToDebug
+        f = _ParamikoErrorsToDebug(debug=False)
+        warn = self._record("paramiko.transport", logging.WARNING)
+        own = self._record("juxt.viewer", logging.ERROR)
+        assert f.filter(warn) and warn.levelno == logging.WARNING
+        assert f.filter(own) and own.levelno == logging.ERROR

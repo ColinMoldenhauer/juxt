@@ -2617,15 +2617,16 @@ class ImageView(QGraphicsView):
             # Say so once, not on every failed poll.
             if not self._remote_offline:
                 self._remote_offline = True
-                log.warning("Remote poll failed, retrying every %ds: %s",
-                            self._poll_interval, result)
+                log.warning("Lost connection to %s (%s). Keeping the images loaded, "
+                            "trying to reconnect every %ds…",
+                            self.config.remote.host, result, self._poll_interval)
                 self._flash(f"remote unreachable, keeping the images loaded ({result})", 5000)
             else:
-                log.debug("Remote poll failed again: %s", result)
+                log.debug("Reconnect failed: %s", result)
             return
         if self._remote_offline:
             self._remote_offline = False
-            log.info("Remote reachable again")
+            log.warning("Reconnected to %s", self.config.remote.host)
             self._flash("remote reachable again")
         # result is (gen, list[(key, local_path|None)]) for changed files only.
         # local_path is None when the remote file was deleted or moved.
@@ -3341,7 +3342,7 @@ class ImageView(QGraphicsView):
 
     def _complete_path_remote(self, prefix: str):
         """Complete a `host:/path` prefix over the session's SFTP connection."""
-        if self.config.remote is None or self._remote_conn[1] is None:
+        if self.config.remote is None or self._remote_conn[1] is None or self._remote_offline:
             return None
         from .detect import _parse_remote_pattern
         try:
