@@ -35,6 +35,7 @@ class Theme:
     disabled: str        # text of a disabled control
     dim: str             # sidebar values with no file behind them
     header: str          # section headers in the sidebars
+    header_dim: str      # header of an axis the current template does not use
     accent: str          # anything interactive or selected
     selection: str       # background of selected list entries
     selection_text: str
@@ -57,6 +58,7 @@ DARK = Theme(
     disabled="#666666",
     dim="#555555",
     header="#d8a657",
+    header_dim="#6f5a33",
     accent="#66aaff",
     selection="#2a4a6a",
     selection_text="#ffffff",
@@ -79,6 +81,7 @@ LIGHT = Theme(
     disabled="#9a9a9a",
     dim="#a8a8a8",
     header="#8a5a00",
+    header_dim="#b79b6b",
     accent="#1a5fb4",
     selection="#c5d9f3",
     selection_text="#000000",

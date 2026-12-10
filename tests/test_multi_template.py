@@ -470,6 +470,34 @@ class TestViewer:
         assert {view.pixmaps[k].cacheKey() for k in keys} == {view.pixmaps[keys[0]].cacheKey()}
         assert view.pixmaps[tuple(view.pos)].cacheKey() != before
 
+    def test_an_inert_axis_is_marked_by_its_name_and_never_struck(self, multi_config, qtbot):
+        """Inertness belongs to the whole axis, so it is said once, in the
+        header; the strikethrough stays reserved for a value with no file."""
+        from juxt import theme
+        from juxt.loader import preload
+        from juxt.viewer import MainWindow
+
+        w = MainWindow(multi_config, preload(multi_config, multi_config.axes), watch=False,
+                       show_info=True, dim_missing=True, missing_style="strikethrough")
+        qtbot.addWidget(w)
+        w.resize(1400, 700)
+        w.show()
+        v = w.view
+        i = v.axis_names.index("template")
+        v.pos[i] = v.axis_values[i].index("median")
+        html = w._info_panel._axes_html(v, 420)
+        t = theme.current()
+        inert_names = {v.axis_names[j] for j in v.inert_axes()}
+        for name in inert_names:
+            head = next(seg for seg in html.split("<a href=") if f">{name}</span>" in seg
+                        or f"&nbsp;{name}</span>" in seg)
+            assert f"color:{t.header_dim}" in head
+        # 'band' applies here, so its header keeps the normal colour
+        assert f"color:{t.header}'" in html
+        date = v.axis_values[v.axis_names.index("date")][1]
+        segment = next(seg for seg in html.split("<br>") if date in seg)
+        assert "line-through" not in segment
+
     def test_the_command_line_reopens_every_template(self, view):
         cmd = view.cli_command()
         for template in view.config.templates.values():

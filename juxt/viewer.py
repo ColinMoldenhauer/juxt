@@ -638,7 +638,7 @@ _COMMAND_HELP: dict[str, str] = {
     "copy-path":    "copy current image file path to clipboard",
     "copy-cli-command": "copy a juxt command line that reopens this view (axes, values, grid)",
     "reveal":       "show the current image file in the system file manager",
-    "dim-missing":  "dim sidebar values with no file on the last-moved axis  (on / off)",
+    "dim-missing":  "mark sidebar values with no file at the current position  (on / off)",
     "axis-h":       "lock the primary (←/→) axis to a named axis",
     "axis-v":       "lock the secondary (↑/↓) axis to a named axis",
     "fit":          "fit image to window",
@@ -1164,6 +1164,7 @@ class ImageView(QGraphicsView):
         swap_modifiers: bool = False,
         skip_missing: bool = False,
         dim_missing: bool = False,
+        missing_style: str = "dim",
         sidebar_copy: str = "selected",
         pattern_subset: str = "smart",
         keybindings: dict[str, str] | None = None,
@@ -1224,6 +1225,7 @@ class ImageView(QGraphicsView):
         self._swap_modifiers: bool = swap_modifiers
         self._skip_missing: bool = skip_missing
         self._dim_missing: bool = dim_missing
+        self._missing_style: str = missing_style
         self._sidebar_copy: str = sidebar_copy
         self._keybindings: dict[tuple[int, int], str] = {}
         for _ks, _action in (keybindings or {}).items():
@@ -2429,6 +2431,7 @@ class ImageView(QGraphicsView):
         self._swap_modifiers = settings.swap_modifiers
         self._skip_missing = settings.skip_missing
         self._dim_missing = settings.dim_missing
+        self._missing_style = settings.missing_style
         self._sidebar_copy = settings.sidebar_copy
         self._pattern_subset = settings.pattern_subset
         from .loader import set_remote_cache_days, set_threads
@@ -4403,13 +4406,17 @@ class InfoPanel(QTextEdit):
         return None
 
     def _value_link(
-        self, axis: int, val: int, text: str, *, current: bool, dim: bool,
+        self, axis: int, val: int, text: str, *, current: bool, missing: bool,
         room: int, fm: QFontMetrics, bold_fm: QFontMetrics, inert: bool = False,
+        style: str = "dim",
     ) -> tuple[str, int]:
         """(html, pixel width) of one value's link, elided to fit *room*.
 
         A value wider than a whole row is cut short with an ellipsis instead
         of being broken across lines; its full text is kept for the tooltip.
+        *missing* marks a value with no file at the current position, drawn as
+        *style* says (`sidebar.missing_style`); *inert* marks every value of an
+        axis the current template does not use, and takes precedence.
         """
         hl = self._highlight
         # The highlight's own delimiters take room too; a raw html: template
@@ -4422,10 +4429,14 @@ class InfoPanel(QTextEdit):
         if metrics.horizontalAdvance(text) > limit:
             shown = metrics.elidedText(text, Qt.TextElideMode.ElideRight, limit)
             self._elided[href] = text
+        dim = _theme.current().dim
         if current:
             inner = _hl_dim(_sp(shown), hl) if inert else _hl(_sp(shown), hl)
-        elif dim:
-            inner = f"<span style='color:{_theme.current().dim}'>{_sp(shown)}</span>"
+        elif inert:
+            inner = f"<span style='color:{dim}'>{_sp(shown)}</span>"
+        elif missing:
+            strike = ";text-decoration:line-through" if style == "strikethrough" else ""
+            inner = f"<span style='color:{dim}{strike}'>{_sp(shown)}</span>"
         else:
             inner = _sp(shown)
         width = metrics.horizontalAdvance(shown) + decor_w
@@ -4449,17 +4460,24 @@ class InfoPanel(QTextEdit):
         sep_w = fm.horizontalAdvance(self._separator)
         sep_html = _sp(self._separator)
 
-        dim_axis = view.focus_stack[0] if view._dim_missing else None
         inert = view.inert_axes()
         parts = []
         for i, (name, vals) in enumerate(zip(view.axis_names, view.axis_values)):
-            gaps = view._missing_along(i) if i == dim_axis else None
+            # Every axis, not just the one last moved: a gap is one dict lookup
+            # per value, so the whole sidebar costs as much as a single axis
+            # used to. Which values are gaps depends on where the other axes
+            # stand, so this is recomputed on every move. An inert axis is
+            # marked as a whole (dimmed header), which takes precedence over
+            # marking its values, and it cannot have gaps of its own anyway:
+            # all of its positions are the one file.
+            gaps = (view._missing_along(i)
+                    if view._dim_missing and i not in inert else None)
             expanded = self._is_expanded(name, vals)
             room = text_px - (bullet_w if expanded else 0)
             links = [
                 self._value_link(
                     i, j, v, current=(j == view.pos[i]), inert=i in inert,
-                    dim=bool(i in inert or (gaps and gaps[j])),
+                    missing=bool(gaps and gaps[j]), style=view._missing_style,
                     room=room, fm=fm, bold_fm=bold_fm,
                 )
                 for j, v in enumerate(vals)
@@ -4472,7 +4490,7 @@ class InfoPanel(QTextEdit):
                     sep_html.join(links[k][0] for k in row) for row in rows
                 )
             marker = "▾" if expanded else "▸"
-            header = _theme.current().header
+            header = _theme.current().header_dim if i in inert else _theme.current().header
             parts.append(
                 f'<a href="{_axis_href(i)}">'
                 f"<span style='color:{header}'>{marker}&nbsp;{_html.escape(name)}</span>"
@@ -4740,6 +4758,7 @@ class MainWindow(QMainWindow):
         swap_modifiers: bool = False,
         skip_missing: bool = False,
         dim_missing: bool = False,
+        missing_style: str = "dim",
         sidebar_copy: str = "selected",
         pattern_subset: str = "smart",
         keybindings: dict[str, str] | None = None,
@@ -4783,6 +4802,7 @@ class MainWindow(QMainWindow):
             swap_modifiers=swap_modifiers,
             skip_missing=skip_missing,
             dim_missing=dim_missing,
+            missing_style=missing_style,
             sidebar_copy=sidebar_copy,
             pattern_subset=pattern_subset,
             keybindings=keybindings,

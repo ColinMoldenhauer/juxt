@@ -202,6 +202,23 @@ class TestSidebarCopy:
         s = self._load(tmp_path, "sidebar:\n  copy: off\n  dim_missing: true\n")
         assert (s.sidebar_copy, s.dim_missing) == ("off", True)
 
+    def test_missing_is_marked_unless_turned_off(self, tmp_path):
+        """A ragged cube is the common case, so the marking is on by default."""
+        assert self._load(tmp_path, "sidebar:\n  copy: off\n").dim_missing is True
+        assert self._load(tmp_path, "sidebar:\n  dim_missing: false\n").dim_missing is False
+
+    def test_missing_style(self, tmp_path):
+        assert self._load(tmp_path, "sidebar:\n  copy: off\n").missing_style == "dim"
+        for word in ("strikethrough", "strike", "line-through"):
+            s = self._load(tmp_path, f"sidebar:\n  missing_style: {word}\n")
+            assert s.missing_style == "strikethrough"
+
+    def test_an_unknown_missing_style_falls_back_to_dim(self, tmp_path, caplog):
+        with caplog.at_level("WARNING"):
+            s = self._load(tmp_path, "sidebar:\n  missing_style: sparkles\n")
+        assert s.missing_style == "dim"
+        assert "missing_style" in caplog.text
+
     def test_loading_defaults(self, tmp_path):
         s = self._load(tmp_path, "seek:\n  greedy: true\n")
         assert (s.loading_threads, s.remote_cache_days) == (0, 7.0)

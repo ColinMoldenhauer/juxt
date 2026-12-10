@@ -2577,7 +2577,7 @@ class TestMissingCommandsAndDimming:
     def test_missing_along(self, view):
         assert view._missing_along(0) == [False, True, False]
 
-    def test_sidebar_dims_only_missing_on_focused_axis(self, view, qtbot):
+    def test_sidebar_marks_missing_values(self, view, qtbot):
         from juxt import theme
         from juxt.viewer import InfoPanel
         dim = theme.current().dim
@@ -2589,6 +2589,38 @@ class TestMissingCommandsAndDimming:
         view._dim_missing = False
         panel.refresh(view)
         assert dim not in panel.toHtml().lower()
+
+    def test_gaps_are_marked_on_every_axis_not_just_the_focused_one(self, view, qtbot):
+        """Which values are gaps depends on where the other axes stand, so
+        every axis is probed at the current position, not only the last moved."""
+        from juxt import theme
+        from juxt.loader import _error_pixmap
+        from juxt.viewer import InfoPanel
+
+        view._dim_missing = True
+        view.focus_stack = [0]                      # axis 1 is not in focus
+        view.pixmaps[(0, 1)] = _error_pixmap("x")   # a gap on axis 1 at pos 0
+        assert view._missing_along(1) == [False, True]
+
+        panel = InfoPanel()
+        qtbot.addWidget(panel)
+        value = view.axis_values[1][1]
+        segment = next(seg for seg in panel._axes_html(view, 400).split("<br>")
+                       if value in seg)
+        assert f"color:{theme.current().dim}" in segment
+
+    def test_strikethrough_style_draws_a_line_through_a_gap(self, view, qtbot):
+        from juxt import theme
+        from juxt.viewer import InfoPanel
+
+        panel = InfoPanel()
+        qtbot.addWidget(panel)
+        view._dim_missing = True
+        view._missing_style = "dim"
+        assert "line-through" not in panel._axes_html(view, 400)
+        view._missing_style = "strikethrough"
+        html = panel._axes_html(view, 400)
+        assert f"color:{theme.current().dim};text-decoration:line-through" in html
 
 
 # ---------------------------------------------------------------------------
