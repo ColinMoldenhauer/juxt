@@ -81,6 +81,26 @@ from .viewer import MainWindow
 log = logging.getLogger(__name__)
 
 
+class _ParamikoErrorsToDebug(logging.Filter):
+    """Log paramiko's errors at DEBUG level.
+
+    paramiko logs a traceback whenever a connection attempt fails, e.g. on
+    every reconnect while the remote is down.  The same error reaches juxt as
+    an exception, which juxt reports itself, so the traceback is only shown
+    when debugging (`JUXT_LOG_LEVEL=DEBUG`).
+    """
+
+    def __init__(self, debug: bool):
+        super().__init__()
+        self.debug = debug
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.levelno < logging.ERROR or not record.name.startswith("paramiko"):
+            return True
+        record.levelno, record.levelname = logging.DEBUG, "DEBUG"
+        return self.debug
+
+
 def _setup_logging(level: str, log_file: str | None = None) -> None:
     fmt = "%(asctime)s  %(levelname)-8s  %(name)-24s  %(message)s"
     handlers: list[logging.Handler] = [logging.StreamHandler(sys.stderr)]
@@ -94,6 +114,9 @@ def _setup_logging(level: str, log_file: str | None = None) -> None:
         force=True,
     )
     logging.getLogger("paramiko").setLevel(logging.WARNING)
+    demote = _ParamikoErrorsToDebug(debug=logging.getLogger().isEnabledFor(logging.DEBUG))
+    for h in handlers:
+        h.addFilter(demote)
     try:
         from PySide6.QtCore import QtMsgType, qInstallMessageHandler
         _qt_log = logging.getLogger("qt")
