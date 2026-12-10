@@ -146,17 +146,25 @@ def load_images(
     GUI thread.  At most two images per worker are in flight, which bounds
     the memory held by decoded images not yet handed over.
 
+    Jobs naming the same file share one pixmap: it is decoded once.  With
+    several templates most coordinates name a file another one names too
+    (see `coord_jobs`), and decoding each of them on its own multiplies the
+    memory by the size of the inert axes.
+
     *progress* is called as `progress(offset + done, total)`, once before the
     first image and after each one; *total* defaults to `offset` plus the
     number of jobs.  It may raise (a cancel button, Ctrl+C) to abandon the
     load: images already being decoded finish, the rest are skipped.
     """
-    jobs = list(jobs)
-    total = offset + len(jobs) if total is None else total
+    keys_of_file: dict[tuple[str | None, str], list[Key]] = {}
+    for key, path, shown in jobs:
+        keys_of_file.setdefault((path, shown), []).append(key)
+    n_jobs = sum(len(keys) for keys in keys_of_file.values())
+    total = offset + n_jobs if total is None else total
     out: dict[Key, QPixmap] = {}
     if progress:
         progress(offset, total)
-    todo = iter(jobs)
+    todo = iter(keys_of_file.items())
     in_flight: dict = {}
     n_threads = threads()
     pool = ThreadPoolExecutor(n_threads, thread_name_prefix="juxt-load")
@@ -166,11 +174,12 @@ def load_images(
                 job = next(todo, None)
                 if job is None:
                     return
-                key, path, shown = job
+                (path, shown), keys = job
                 if path is None:
-                    out[key] = _error_pixmap(shown)
+                    pm = _error_pixmap(shown)
+                    out.update(dict.fromkeys(keys, pm))
                     continue
-                in_flight[pool.submit(QImage, path)] = (key, shown)
+                in_flight[pool.submit(QImage, path)] = (keys, shown)
 
         fill()
         done_n = len(out)
@@ -179,9 +188,10 @@ def load_images(
         while in_flight:
             finished, _ = wait(in_flight, return_when=FIRST_COMPLETED)
             for fut in finished:
-                key, shown = in_flight.pop(fut)
+                keys, shown = in_flight.pop(fut)
                 img = fut.result()
-                out[key] = _error_pixmap(shown) if img.isNull() else QPixmap.fromImage(img)
+                pm = _error_pixmap(shown) if img.isNull() else QPixmap.fromImage(img)
+                out.update(dict.fromkeys(keys, pm))
             fill()
             if progress:
                 progress(offset + len(out), total)
