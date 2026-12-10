@@ -311,7 +311,7 @@ Edit the line and press `Enter`; the line becomes the axis, in the order written
 
 - **Delete** a value by removing it from the line.
 - **Reorder** by moving it. Images follow their values.
-- **An axis the current template does not use** (only with [several templates](configuration.md#several-templates-for-plot-types-with-different-axes)) is shown dimmed, in the status bar and in the sidebar: navigating it is a no-op, since every one of its positions is the same image. Its position is kept, so it is where you left it once a template that does use it is current again.
+- **An axis the current template does not use** (only with [several templates](configuration.md#several-templates-for-plot-types-with-different-axes)) is shown dimmed, in the status bar and in the sidebar: navigating it is a no-op, since every one of its positions is the same image. The value it sits on is dimmed too, rather than highlighted as the one in play - with the default highlight, which is a colour, that makes the whole axis read as one inert block. Its position is kept, so it is where you left it once a template that does use it is current again.
 - **Add or rename** by typing a value that is not in the axis yet. Its images are loaded from the template for every combination of the other axes; combinations without a file show the usual missing placeholder. A value with no file at all is refused, which catches typos.
 - A value containing blanks is written in double quotes. Values that differ from an existing one only in case are taken to be that value.
 

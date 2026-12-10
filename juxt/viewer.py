@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses as _dataclasses
 import html as _html
 import logging
 import math
@@ -150,6 +151,20 @@ def _hl(text: str, hl: Highlight = _HL_DEFAULT) -> str:
         return hl.raw.replace("{}", text)
     return (f'<span style="{_hl_css(hl)}">'
             f'{_sp(hl.prefix)}{text}{_sp(hl.suffix)}</span>')
+
+
+def _hl_dim(text: str, hl: Highlight = _HL_DEFAULT) -> str:
+    """`_hl` in the dim colour: the current value of an inert axis.
+
+    The highlight keeps its shape (brackets, weight, underline) so the axis
+    you last moved is still recognisable, while the colour says that moving
+    it changes nothing. A `html:` highlight is wrapped instead of recoloured,
+    since its markup is the user's to shape.
+    """
+    dim = _theme.current().dim
+    if hl.raw is not None:
+        return f'<span style="color:{dim}">{_hl(text, hl)}</span>'
+    return _hl(text, _dataclasses.replace(hl, color=dim))
 
 
 def _rich(text: str) -> str:
@@ -4380,7 +4395,7 @@ class InfoPanel(QTextEdit):
 
     def _value_link(
         self, axis: int, val: int, text: str, *, current: bool, dim: bool,
-        room: int, fm: QFontMetrics, bold_fm: QFontMetrics,
+        room: int, fm: QFontMetrics, bold_fm: QFontMetrics, inert: bool = False,
     ) -> tuple[str, int]:
         """(html, pixel width) of one value's link, elided to fit *room*.
 
@@ -4399,7 +4414,7 @@ class InfoPanel(QTextEdit):
             shown = metrics.elidedText(text, Qt.TextElideMode.ElideRight, limit)
             self._elided[href] = text
         if current:
-            inner = _hl(_sp(shown), hl)
+            inner = _hl_dim(_sp(shown), hl) if inert else _hl(_sp(shown), hl)
         elif dim:
             inner = f"<span style='color:{_theme.current().dim}'>{_sp(shown)}</span>"
         else:
@@ -4434,7 +4449,7 @@ class InfoPanel(QTextEdit):
             room = text_px - (bullet_w if expanded else 0)
             links = [
                 self._value_link(
-                    i, j, v, current=(j == view.pos[i]),
+                    i, j, v, current=(j == view.pos[i]), inert=i in inert,
                     dim=bool(i in inert or (gaps and gaps[j])),
                     room=room, fm=fm, bold_fm=bold_fm,
                 )
@@ -5075,8 +5090,9 @@ class MainWindow(QMainWindow):
         dim = _theme.current().dim
         coord_html = (
             "&nbsp;&nbsp;".join(
-                _hl(sp(p), self._hl) if i == active
-                else f'<span style="color:{dim}">{sp(p)}</span>' if i in inert
+                (_hl_dim(sp(p), self._hl) if i == active
+                 else f'<span style="color:{dim}">{sp(p)}</span>') if i in inert
+                else _hl(sp(p), self._hl) if i == active
                 else sp(p)
                 for i, p in enumerate(coord_parts)
             ) if active is not None or inert else None

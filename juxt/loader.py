@@ -91,6 +91,29 @@ def coord_jobs(
     return [(keys[0], path) for path, keys in keys_of_path.items()], keys_of_path
 
 
+def missing_summary(
+    missing: list[tuple[Key, str]], axes: dict[str, list[str]], total: int,
+) -> str:
+    """One line saying how many files are absent and what they have in common.
+
+    A ragged cube has gaps by the hundred - a plot type the time series has no
+    day overpass for, say - and a line per file says only which files, never
+    why. Reported instead is every axis on which *all* of them sit at one and
+    the same value, which is the pattern behind them (`overpass=day`), plus a
+    file to go look at.
+    """
+    names, values = list(axes.keys()), list(axes.values())
+    shared = []
+    for i, (name, vals) in enumerate(zip(names, values)):
+        at = {key[i] for key, _path in missing}
+        if len(at) == 1 and len(vals) > 1:
+            shared.append(f"{name}={vals[next(iter(at))]}")
+    head = f"{len(missing)} of {total} file{'s' if total != 1 else ''} not found"
+    where = (f", all with {', '.join(shared)}" if shared
+             else " (no single axis value is common to them)")
+    return f"{head}{where}; e.g. {missing[0][1]}"
+
+
 def _broadcast(out: dict, keys_of_path: dict[str, list[Key]]) -> dict:
     """Give every key sharing a path what its path's first key got."""
     for keys in keys_of_path.values():
@@ -173,6 +196,9 @@ def preload(
     pixmaps = load_images([(key, path, path) for key, path in jobs], progress)
     if progress:
         progress(len(jobs), len(jobs))
+    absent = [(key, path) for key, path in jobs if isinstance(pixmaps.get(key), MissingPixmap)]
+    if absent:
+        log.warning("%s", missing_summary(absent, axes, len(jobs)))
     return _broadcast(pixmaps, keys_of_path)
 
 
@@ -508,9 +534,11 @@ def preload_remote(
     log.info("Remote: %d downloaded, %d from the cache, %d missing", fetched,
              sum(status == "cached" for status, _ in got.values()),
              sum(status == "missing" for status, _ in got.values()))
-    for key, rp in jobs:
-        if got[key][0] == "missing":
-            log.warning("Remote file not found: %s", rp)
+    absent = [(key, rp) for key, rp in jobs if got[key][0] == "missing"]
+    for _key, rp in absent:
+        log.debug("Remote file not found: %s", rp)
+    if absent:
+        log.warning("%s", missing_summary(absent, axes, n))
 
     pixmaps = load_images(((key, got[key][1], got[key][1] or rp) for key, rp in jobs),
                           progress, offset=n, total=2 * n)

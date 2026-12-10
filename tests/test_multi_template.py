@@ -412,6 +412,30 @@ class TestViewer:
                   __import__("re").findall(r'color:[^"]+">([^<]*)', html)}
         assert dimmed == {"date", "pol", "metric"}
 
+    def test_the_active_value_of_an_inert_axis_is_dimmed_too(self, multi_config, qtbot):
+        """Highlighting the value you are on would promise a move that does nothing."""
+        import re
+
+        from juxt import theme
+        from juxt.loader import preload
+        from juxt.viewer import MainWindow
+
+        w = MainWindow(multi_config, preload(multi_config, multi_config.axes), watch=False)
+        qtbot.addWidget(w)
+        w.resize(1400, 700)
+        w.show()
+        v = w.view
+        i = v.axis_names.index("template")
+        v.pos[i] = v.axis_values[i].index("median")
+        v._active_axis = v.axis_names.index("date")      # date was the last axis moved
+        v._flash_msg = None
+        w._update_status()
+        html = w._status_label._full_html
+        part = next(p for p in re.findall(r'<span style="[^"]*">[^<]*</span>', html)
+                    if "date=" in p)
+        assert f"color:{theme.current().dim}" in part
+        assert theme.current().accent not in part
+
     def test_the_sidebar_dims_an_inert_axis(self, multi_config, qtbot):
         from juxt.loader import preload
         from juxt.viewer import MainWindow
@@ -428,6 +452,10 @@ class TestViewer:
         from juxt import theme
 
         assert f"color:{theme.current().dim}" in html
+        # including the value it currently sits on, which is no more navigable
+        current = v.axis_values[v.axis_names.index("date")][0]
+        segment = next(seg for seg in html.split("<br>") if current in seg)
+        assert f"color:{theme.current().dim}" in segment
 
     def test_a_changed_file_updates_every_coordinate_showing_it(self, view, plot_tree):
         """The watcher sees one file; with inert axes it stands at many keys."""
