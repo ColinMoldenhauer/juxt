@@ -3781,3 +3781,21 @@ class TestSidebarAxisKeys:
         name = image_view.axis_names[0]
         image_view._cmd_execute(f"change-key {name} x")
         assert f"{name} (x)" in self._text(image_view, qtbot)
+
+
+class TestZeroKeyFits:
+    def test_zero_fits_after_zooming(self, image_view, qtbot):
+        v = image_view
+        v._cmd_execute("zoom 300")
+        assert v._fit is None
+        qtbot.keyClick(v, Qt.Key.Key_0)
+        assert v._fit == "image"
+        img = v.mapFromScene(v.sceneRect()).boundingRect()
+        assert img.height() <= v.viewport().height() + 1
+
+    def test_zero_fits_every_grid_pane(self, image_view, qtbot):
+        v = image_view
+        v._cmd_execute("grid sensor")
+        v._cmd_execute("zoom 300")
+        qtbot.keyClick(v, Qt.Key.Key_0)
+        assert all(c._fit == "image" for c in v._grid_widget._cells)

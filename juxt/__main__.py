@@ -190,7 +190,7 @@ def _print_help() -> None:
         "",
         "view controls",
         None,  # horizontal rule
-        "0               reset zoom to 100%",
+        "0               fit image to window",
         "double-click    fit image to window",
         "drag            pan the image",
         "right-click     copy path / image menu",

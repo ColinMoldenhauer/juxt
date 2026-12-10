@@ -62,7 +62,7 @@ Three navigation modes are available. Switch at runtime with `:mode tap|seek|pin
 | Home/End | Jump to first/last value along the primary axis |
 | 1–9 | Jump to the Nth value along the primary axis |
 | double-click | Fit image to window |
-| `0` | Reset zoom to 100% |
+| `0` | Fit image to window (`:zoom 100` for 100%) |
 | `:` | Open command mode (vim-style) |
 | Ctrl+Shift+H | Toggle status bar |
 | Ctrl+Shift+I | Toggle info sidebar |

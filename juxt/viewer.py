@@ -4127,8 +4127,10 @@ class ImageView(QGraphicsView):
             return
 
         # Semi-global shortcuts — work in normal mode and selection mode
+        # 0 returns to the view juxt starts in, the fitted image; 100% is
+        # one :zoom 100 away.
         if k == Qt.Key_0 and mods == Qt.NoModifier:
-            self.reset_zoom()
+            self.fit_image()
             return
 
         # Incremental-search intercepts everything while active
@@ -4808,8 +4810,7 @@ class ShortcutPanel(QTextEdit):
             ]
 
         view_controls = [
-            ("0", "zoom back to 100%"),
-            ("double-click", "fit the image to the window"),
+            ("0 / double-click", "fit the image to the window"),
             ("drag", "pan"),
             ("wheel", "step the primary (←/→) axis"),
             ("Shift+wheel", "step the secondary (↑/↓) axis"),

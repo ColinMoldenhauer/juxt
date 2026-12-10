@@ -218,7 +218,6 @@ function toggle(what) { S[what] = !S[what]; render(); }
 function toggleFullscreen() {
   if (document.fullscreenElement) document.exitFullscreen(); else $("app").requestFullscreen?.().catch(() => flash("fullscreen blocked by the browser"));
 }
-function resetZoom() { setZoom(1); S.tx = (view.clientWidth - IW) / 2; S.ty = (view.clientHeight - IH) / 2; render(); }
 
 function onKey(e) {
   if (e.metaKey || e.key === "Shift" || e.key === "Control" || e.key === "Alt" || e.key === "Meta") return;
@@ -237,7 +236,7 @@ function onKey(e) {
   if (ctrl && !shift && k.toLowerCase() === "c" && (S.cmd || S.sel)) { used(); S.cmd = S.sel = null; render(); return; }
 
   if (S.cmd) { used(); cmdKey(e); return; }
-  if (k === "0" && !ctrl) { used(); resetZoom(); return; }
+  if (k === "0" && !ctrl) { used(); S.fit = "both"; applyFit(); render(); return; }
   if (S.sel) { used(); selKey(e); return; }
   if (e.altKey) return;
 
@@ -353,7 +352,7 @@ function renderKeys() {
   h += `<h4>letters</h4>` + row(letters.join(" "), "step +1 on that axis") + row(letters.join(" ").toUpperCase(), "step −1") + row("Ctrl+" + letters[0] + "…", "value picker");
   h += `<h4>axis keys</h4>` + letters.map(c => row(c, AXES[KEYS[c]].name)).join("");
   h += `<h4>always</h4>` + row("Space", "flip to previous") + row("Home / End", "first / last") + row("1–9", "Nth value")
-     + row("0", "zoom 100%") + row("dbl-click", "fit") + row("wheel", "step axis") + row("Ctrl+wheel", "zoom") + row("drag", "pan")
+     + row("0 / dbl-click", "fit") + row("wheel", "step axis") + row("Ctrl+wheel", "zoom") + row("drag", "pan")
      + row(":", "commands") + row("Enter", "fullscreen") + row("Ctrl+Shift+H", "status bar") + row("Ctrl+Shift+I", "info") + row("Ctrl+Shift+K", "this panel");
   $("keys").innerHTML = h;
 }

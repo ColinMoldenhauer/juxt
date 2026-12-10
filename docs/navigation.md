@@ -27,7 +27,7 @@ These bindings work identically regardless of which mode is active.
 | Key | Action |
 |---|---|
 | double-click | Fit image to window |
-| `0` | Reset zoom to 100% |
+| `0` | Fit image to window (`:zoom 100` for 100%) |
 | `Ctrl` + scroll wheel | Zoom in/out, anchored under the cursor |
 | Click + drag | Pan the image |
 | Right-click | Context menu: copy the image path or the image itself |
@@ -40,7 +40,7 @@ These bindings work identically regardless of which mode is active.
 | `Ctrl+Shift+X` | Toggle the [crosshair](#crosshair) |
 | `Ctrl+C` | Copy the text selected in a sidebar; with nothing selected it cancels a command or value picker ([`sidebar.copy`](ui.md#copying-sidebar-text) `: off` never takes the chord for copying) |
 
-**Fit mode.** juxt starts with the image fitted to the window, and stays in fit mode: the image is fitted again when the window is resized and when you step to an image of a different size. Images of the same size keep the view as it is, so a pan along a fitted height or width survives flipping through congruent plots. Fit mode ends when you zoom (`0`, `:zoom N`, `Ctrl` + scroll wheel) or run `:fit-off`, which leaves the current zoom as it is. `:fit`, `:fit-height`, `:fit-width` or a double-click start it again.
+**Fit mode.** juxt starts with the image fitted to the window, and stays in fit mode: the image is fitted again when the window is resized and when you step to an image of a different size. Images of the same size keep the view as it is, so a pan along a fitted height or width survives flipping through congruent plots. Fit mode ends when you zoom (`:zoom N`, `Ctrl` + scroll wheel) or run `:fit-off`, which leaves the current zoom as it is. `0`, `:fit`, `:fit-height`, `:fit-width` or a double-click start it again.
 
 ### Crosshair
 
@@ -475,6 +475,7 @@ keybindings:
   Ctrl+Shift+K: toggle-keys
   Ctrl+Shift+X: crosshair
   F11: fullscreen
+  Ctrl+0: zoom 100
   Ctrl+R: reload
 ```
 

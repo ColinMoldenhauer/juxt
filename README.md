@@ -251,7 +251,7 @@ To see all available commands, press `Ctrl+Shift+K` or run `:keys`.
 | Key | Action |
 |---|---|
 | double-click | fit image to window |
-| `0` | reset zoom to 100% |
+| `0` | fit image to window |
 | scroll wheel | step forward / backward on the primary axis |
 | `Shift` + scroll wheel | step forward / backward on the secondary axis |
 | `Ctrl` + scroll wheel | zoom (anchored under cursor) |
