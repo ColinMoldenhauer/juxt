@@ -378,3 +378,54 @@ class TestRemoteCache:
         assert sftp.fetched == []
         assert not any(isinstance(pm, MissingPixmap) for pm in pixmaps.values())
         assert set(mtimes) == {(0,), (1,)}
+
+
+class TestMissingSummary:
+    """One line for the gaps, naming the axis values behind them."""
+
+    AXES = {"group": ["snapshot", "median"], "band": ["L", "X"],
+            "overpass": ["day", "night"]}
+
+    def test_it_names_the_axis_value_every_gap_shares(self):
+        from juxt.loader import missing_summary
+
+        gaps = [((0, 0, 0), "snapshot/L_day.png"), ((1, 1, 0), "median/X_day.png")]
+        line = missing_summary(gaps, self.AXES, 8)
+        assert "2 of 8 files not found" in line
+        assert "all with overpass=day" in line
+        assert "snapshot/L_day.png" in line          # an example to go look at
+
+    def test_several_shared_values_are_all_named(self):
+        from juxt.loader import missing_summary
+
+        gaps = [((1, 0, 0), "median/L_day.png"), ((1, 1, 0), "median/X_day.png")]
+        line = missing_summary(gaps, self.AXES, 8)
+        assert "all with group=median, overpass=day" in line
+
+    def test_gaps_with_nothing_in_common_say_so(self):
+        from juxt.loader import missing_summary
+
+        gaps = [((0, 0, 0), "snapshot/L_day.png"), ((1, 1, 1), "median/X_night.png")]
+        assert "no single axis value" in missing_summary(gaps, self.AXES, 8)
+
+    def test_a_single_valued_axis_is_not_a_reason(self):
+        """Every gap shares it, but so does every file: it explains nothing."""
+        from juxt.loader import missing_summary
+
+        axes = {"band": ["L"], "overpass": ["day", "night"]}
+        line = missing_summary([((0, 0), "L_day.png")], axes, 2)
+        assert "band=" not in line
+        assert "all with overpass=day" in line
+
+    def test_preload_reports_the_gaps_once(self, tmp_path, qtbot, caplog):
+        from conftest import make_png
+        from juxt.loader import preload
+
+        for band in ("L", "X"):
+            (tmp_path / f"{band}_night.png").write_bytes(make_png())
+        template = (tmp_path / "{band}_{overpass}.png").as_posix()
+        with caplog.at_level("WARNING"):
+            preload(template, {"band": ["L", "X"], "overpass": ["day", "night"]})
+        lines = [r.message for r in caplog.records]
+        assert len(lines) == 1
+        assert "2 of 4 files not found, all with overpass=day" in lines[0]

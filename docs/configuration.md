@@ -270,7 +270,9 @@ band (2):      L  X
 template's one image, so flipping `date` while `template=median` shows the same picture instead of dropping you into a
 hole. Those axes are dimmed in the status bar and in the sidebar, and the file behind them is read once however many
 coordinates share it. A combination the template *does* have an axis for but no file for is a gap as usual, and shows
-the MISSING placeholder.
+the MISSING placeholder. Those are reported once, not file by file, naming every axis on which all
+of them sit at the same value - `126 of 360 files not found, all with overpass=day` - since that
+pattern, not the list, is what says which plot types your run did not produce.
 
 A template with no placeholder at all is a single fixed image - a legend, a colour bar, an overview - and adds no
 axis: it simply shows for every combination of the others.
