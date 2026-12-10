@@ -301,6 +301,135 @@ class TestRemoteCache:
         again = fetch_remote(self._jobs(remote), cache, sftp, mtimes, skip_unchanged=True)
         assert again[(0,)][0] == again[(1,)][0] == "same"
 
+    class _Transport:
+        """Stand-in paramiko transport that refuses further channels, as a
+        server does at its MaxSessions limit."""
+
+        def __init__(self):
+            self.closed = False
+
+        def is_active(self):
+            return not self.closed
+
+        def close(self):
+            self.closed = True
+
+        def open_session(self, *a, **kw):
+            import paramiko
+            raise paramiko.ChannelException(1, "Administratively prohibited")
+
+    class _Channel:
+        """Stand-in paramiko channel: `closed` once the link is down."""
+
+        def __init__(self, transport=None):
+            self.closed = False
+            self.transport = transport
+
+        def get_transport(self):
+            if self.closed:
+                return None
+            return self.transport or TestRemoteCache._Transport()
+
+    def _breaking_sftp(self, fail_on: str):
+        """A stand-in whose *fail_on* ("stat" or "get") raises as paramiko
+        does once the connection has gone."""
+        chan = self._Channel()
+        sftp = self._SFTP()
+        sftp.get_channel = lambda: chan
+        orig = getattr(sftp, fail_on)
+
+        def broken(*a):
+            if chan.closed:
+                raise OSError("Socket is closed")
+            return orig(*a)
+        setattr(sftp, fail_on, broken)
+        return sftp, chan
+
+    @pytest.mark.parametrize("fail_on", ["stat", "get"])
+    def test_lost_connection_raises_instead_of_missing(self, remote, tmp_path, fail_on):
+        from juxt.loader import RemoteConnectionLost, fetch_remote
+
+        sftp, chan = self._breaking_sftp(fail_on)
+        cache = tmp_path / "cache"
+        chan.closed = True
+        with pytest.raises(RemoteConnectionLost):
+            fetch_remote(self._jobs(remote, ("A", "B")), str(cache), sftp, {})
+        leftovers = [f for _d, _s, fs in os.walk(cache) for f in fs if f.endswith(".part")]
+        assert leftovers == []
+
+    def test_unanswered_request_counts_as_lost_and_closes_the_link(self, remote, tmp_path):
+        """A link that dies silently looks open: the request times out, and
+        the connection is closed so the next user reconnects."""
+        from juxt.loader import RemoteConnectionLost, fetch_remote
+
+        sftp, transport = self._sftp_on_transport()
+
+        def stat(path):
+            raise TimeoutError()
+        sftp.stat = stat
+        with pytest.raises(RemoteConnectionLost, match="no reply"):
+            fetch_remote(self._jobs(remote, ("A",)), str(tmp_path / "cache"), sftp, {})
+        assert transport.closed
+
+    def _sftp_on_transport(self):
+        transport = self._Transport()
+        chan = self._Channel(transport)
+        sftp = self._SFTP()
+        sftp.get_channel = lambda: chan
+        return sftp, transport
+
+    def test_extra_channels_refused_downloads_over_one(self, remote, tmp_path, monkeypatch):
+        import paramiko
+        from juxt.loader import fetch_remote
+
+        def refuse(t):
+            raise paramiko.ChannelException(1, "Administratively prohibited")
+        monkeypatch.setattr("juxt.loader.threads", lambda: 4)
+        monkeypatch.setattr(paramiko.SFTPClient, "from_transport", staticmethod(refuse))
+        sftp, transport = self._sftp_on_transport()
+        got = fetch_remote(self._jobs(remote, ("A",)), str(tmp_path / "cache"), sftp, {})
+        assert got[(0,)][0] == "fetched" and not transport.closed
+
+    def test_extra_channel_unanswered_counts_as_lost(self, remote, tmp_path, monkeypatch):
+        """Opening a channel on a silently dead link times out: give up then,
+        rather than wait out a request timeout on top."""
+        import paramiko
+        from juxt.loader import RemoteConnectionLost, fetch_remote
+
+        def no_answer(t):
+            raise paramiko.SSHException("Timeout opening channel.")
+        monkeypatch.setattr("juxt.loader.threads", lambda: 4)
+        monkeypatch.setattr(paramiko.SFTPClient, "from_transport", staticmethod(no_answer))
+        sftp, transport = self._sftp_on_transport()
+        with pytest.raises(RemoteConnectionLost):
+            fetch_remote(self._jobs(remote, ("A",)), str(tmp_path / "cache"), sftp, {})
+        assert transport.closed and sftp.fetched == []
+
+    def test_absent_file_is_still_missing_while_connected(self, remote, tmp_path):
+        from juxt.loader import fetch_remote
+
+        sftp, _chan = self._breaking_sftp("stat")
+        got = fetch_remote(self._jobs(remote), str(tmp_path / "cache"), sftp, {})
+        assert [got[(i,)][0] for i in range(3)] == ["fetched", "fetched", "missing"]
+
+    def test_lost_connection_poll_keeps_mtimes(self, remote, tmp_path):
+        """poll_remote_with_sftp over a dead link raises and forgets nothing,
+        so the next poll after a reconnect finds the files unchanged."""
+        from juxt.loader import RemoteConnectionLost, poll_remote_with_sftp
+
+        sftp, chan = self._breaking_sftp("stat")
+        template = (remote / "{s}.png").as_posix()
+        axes = {"s": ["A", "B"]}
+        cache, mtimes = str(tmp_path / "cache"), {}
+        poll_remote_with_sftp(template, axes, cache, sftp, mtimes)
+        known = dict(mtimes)
+        chan.closed = True
+        with pytest.raises(RemoteConnectionLost):
+            poll_remote_with_sftp(template, axes, cache, sftp, mtimes)
+        assert mtimes == known
+        chan.closed = False
+        assert poll_remote_with_sftp(template, axes, cache, sftp, mtimes) == []
+
     def test_download_dir_outlives_the_session_unless_disabled(self, monkeypatch, tmp_path):
         from juxt.config import RemoteConfig
         from juxt.loader import remote_download_dir, set_remote_cache_days

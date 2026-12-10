@@ -155,6 +155,12 @@ Some things to keep in mind:
 
 Pass `--watch-interval SEC` (default 5) to poll the remote server for changed or new files. The watch indicator `●` in the status bar shows when polling is active. Use `:watch false` to disable or `:watch N` to change the interval at runtime.
 
+### When the connection drops
+
+All images are in memory, so you keep browsing when the SSH connection breaks (network loss, laptop sleep, a tunnel that times out). The status bar says once that the remote is unreachable, and each poll tries to reconnect; once one gets through, polling carries on where it left off, with no `:reload` needed and nothing downloaded again that has not changed. A link that dies silently is noticed when the server leaves a request unanswered for 30 seconds. The terminal shows one warning when the connection is lost and one when it is back; run with `JUXT_LOG_LEVEL=DEBUG` to see every reconnect attempt and paramiko's own tracebacks.
+
+If the connection breaks while juxt is still downloading at startup, it stops with an error; whatever was downloaded so far can be opened with `--cached` (unless `loading.remote_cache_days` is 0).
+
 ### Picking up new axis values
 
 If you add files on the server that introduce a new axis value, juxt won't see them automatically — polling only checks the known axis space. Run **`:reload`** to re-detect axes from the current template and download any new files.

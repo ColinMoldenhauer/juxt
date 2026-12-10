@@ -3007,6 +3007,38 @@ class TestRemoteValues:
         view._apply_remote_poll((view._axes_gen - 1, [((0, 0), None)]))
         assert view.pixmaps[(0, 0)] is before
 
+    def test_lost_connection_keeps_the_images_and_recovers(self, view, qtbot, monkeypatch):
+        """A poll over a broken connection leaves the loaded images alone,
+        says so once, and the next poll that gets through clears it."""
+        from juxt.loader import RemoteConnectionLost
+
+        before = dict(view.pixmaps)
+        down = {"v": True}
+
+        def poll(*a, **kw):
+            if down["v"]:
+                raise RemoteConnectionLost("connection lost: Socket is closed")
+            return []
+
+        monkeypatch.setattr("juxt.loader.poll_remote_with_sftp", poll)
+        view._start_poll_worker()
+        qtbot.waitUntil(lambda: not view._poll_in_progress)
+        assert view._remote_offline
+        assert "unreachable" in view._flash_msg
+        assert view.pixmaps == before
+
+        view._flash_msg = None
+        view._start_poll_worker()
+        qtbot.waitUntil(lambda: not view._poll_in_progress)
+        assert view._flash_msg is None          # not repeated on every poll
+
+        down["v"] = False
+        view._start_poll_worker()
+        qtbot.waitUntil(lambda: not view._poll_in_progress)
+        assert not view._remote_offline
+        assert "reachable again" in view._flash_msg
+        assert view.pixmaps == before
+
 
 class TestSidebarValuesButton:
     def _panel(self, image_view, qtbot):
