@@ -1,0 +1,21 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "juxt",
+  "description": "The juxt plugin for Claude Code",
+  "owner": {
+    "name": "Colin Moldenhauer",
+    "email": "colin.moldenhauer@posteo.de"
+  },
+  "plugins": [
+    {
+      "name": "juxt",
+      "description": "Teaches Claude Code to lay out comparison plots so juxt can flip through them, and to suggest the matching juxt call",
+      "author": {
+        "name": "Colin Moldenhauer"
+      },
+      "source": "./",
+      "category": "productivity",
+      "homepage": "https://github.com/ColinMoldenhauer/juxt"
+    }
+  ]
+}
