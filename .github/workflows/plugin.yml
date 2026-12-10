@@ -1,0 +1,29 @@
+name: Claude Code plugin
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - "v*"
+  pull_request:
+
+jobs:
+  check:
+    name: Manifests and release pin
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # The pin only resolves once the tag exists, so on a tag push this is what
+      # keeps a release from shipping a stale skill or a dangling pin.
+      - name: Version, pin and tag agree
+        run: python scripts/check_plugin_release.py
+
+      - name: Validate the plugin and marketplace manifests
+        run: |
+          curl -fsSL https://claude.ai/install.sh | bash
+          ~/.local/bin/claude plugin validate .

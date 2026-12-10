@@ -1,7 +1,7 @@
 {
   "name": "juxt",
   "description": "Teaches Claude Code to lay out comparison plots so juxt can flip through them, and to suggest the matching juxt call",
-  "version": "0.1.0",
+  "version": "1.10.0",
   "author": {
     "name": "Colin Moldenhauer",
     "email": "colin.moldenhauer@posteo.de"
@@ -9,5 +9,10 @@
   "homepage": "https://github.com/ColinMoldenhauer/juxt",
   "repository": "https://github.com/ColinMoldenhauer/juxt",
   "license": "MIT",
-  "keywords": ["juxt", "plots", "visualization", "parameter-sweep"]
+  "keywords": [
+    "juxt",
+    "plots",
+    "visualization",
+    "parameter-sweep"
+  ]
 }

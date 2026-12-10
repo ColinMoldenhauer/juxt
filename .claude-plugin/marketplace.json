@@ -13,7 +13,11 @@
       "author": {
         "name": "Colin Moldenhauer"
       },
-      "source": "./",
+      "source": {
+        "source": "github",
+        "repo": "ColinMoldenhauer/juxt",
+        "ref": "v1.10.0"
+      },
       "category": "productivity",
       "homepage": "https://github.com/ColinMoldenhauer/juxt"
     }
