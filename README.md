@@ -295,3 +295,14 @@ juxt "out/snapshot/{date}/{pol}/{band}.png" "out/median/{band}.png" "out/corr/{m
 ```
 
 See the [configuration docs](https://juxt.readthedocs.io/en/latest/configuration/#several-templates-for-plot-types-with-different-axes) for the labels, the YAML form and how pins apply.
+
+## Claude Code plugin
+
+This repo doubles as a [Claude Code](https://claude.com/claude-code) plugin marketplace. Installing it gives the agent a skill for juxt: it lays out the plots of a parameter sweep so they are navigable (one raster image per combination, parameters in the path, congruent figures with fixed colour limits) and hands you the `juxt` call for the result.
+
+```
+/plugin marketplace add ColinMoldenhauer/juxt
+/plugin install juxt@juxt
+```
+
+The skill is just [`skills/juxt/SKILL.md`](skills/juxt/SKILL.md) and can be symlinked into `~/.claude/skills/` instead. See the [plugin docs](https://juxt.readthedocs.io/en/latest/claude-code/) for details.
