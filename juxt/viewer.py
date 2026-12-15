@@ -21,6 +21,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QColor,
+    QCursor,
     QDesktopServices,
     QFontMetrics,
     QKeyEvent,
@@ -526,7 +527,6 @@ _COMMANDS = [
     "copy-image",
     "copy-path",
     "crosshair",
-    "crosshair-off",
     "dim-missing",
     "fit",
     "fit-height",
@@ -607,6 +607,10 @@ _AXIS_FIRST_ARGS = {"remove-value": "value", "change-key": "key", "remove-axis":
 
 _FREE_TEXT_ARGS = {"change-key", "pattern", "remove-axis", "remove-value", "write"}
 
+# Commands whose argument is optional: Enter on the bare name runs it without
+# one (a toggle), while a space still moves on to the argument options.
+_BARE_ON_ENTER = {"crosshair"}
+
 _SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 
@@ -658,8 +662,7 @@ _COMMAND_HELP: dict[str, str] = {
     "copy-path":    "copy current image file path to clipboard",
     "copy-cli-command": "copy a juxt command line that reopens this view (axes, values, grid)",
     "reveal":       "show the current image file in the system file manager",
-    "crosshair":    "toggle or set a crosshair through the cursor, across every grid pane  (on / off)",
-    "crosshair-off": "hide the crosshair",
+    "crosshair":    "toggle a crosshair through the cursor, across every grid pane  (on / off to set)",
     "dim-missing":  "mark sidebar values with no file at the current position  (on / off)",
     "axis-h":       "lock the primary (←/→) axis to a named axis",
     "axis-v":       "lock the secondary (↑/↓) axis to a named axis",
@@ -1239,6 +1242,28 @@ class GridWidget(QWidget):
         self._crosshair = on
         for cell in self._cells:
             cell.set_crosshair(on)
+        self.sync_crosshair_to_cursor()
+
+    def sync_crosshair_to_cursor(self):
+        """Put the crosshair where the mouse cursor is now.
+
+        Hover events only report the cursor when it moves; this covers the
+        cases where the panes move under a resting cursor instead (a sidebar
+        opening, the window resizing) or the crosshair is switched on by key.
+        """
+        if not self._crosshair:
+            return
+        gpos = QCursor.pos()
+        for cell in self._cells:
+            pt = cell.viewport().mapFromGlobal(gpos)
+            if cell.isVisible() and cell.viewport().rect().contains(pt):
+                self._on_hover(pt, cell)
+                return
+        self._on_hover(None, None)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.sync_crosshair_to_cursor()
 
     def keyPressEvent(self, event):
         self._image_view.keyPressEvent(event)
@@ -2043,7 +2068,7 @@ class ImageView(QGraphicsView):
                     self.state_changed.emit()
                     return True
                 verb = candidates[min(self._cmd["cursor"], len(candidates) - 1)]
-                if verb in _CMD_ARGS:
+                if verb in _CMD_ARGS and verb not in _BARE_ON_ENTER:
                     self._cmd_open_args(verb)
                 else:
                     self._cmd = None
@@ -2264,10 +2289,8 @@ class ImageView(QGraphicsView):
                     pass
         elif verb == "fullscreen":
             self._toggle_fullscreen()
-        elif verb in ("crosshair", "crosshair-off"):
-            if verb == "crosshair-off":
-                on = False
-            elif not args:
+        elif verb == "crosshair":
+            if not args:
                 on = not self._crosshair
             elif args[0] in ("on", "off"):
                 on = args[0] == "on"
@@ -4280,8 +4303,22 @@ class ImageView(QGraphicsView):
         _set_crosshair_cursor(self, on)
         if self._grid_widget is not None:
             self._grid_widget.set_crosshair(on)
-        self.viewport().update()
+        self._sync_crosshair_to_cursor()
         self.state_changed.emit()
+
+    def _sync_crosshair_to_cursor(self):
+        """Put the crosshair where the mouse cursor is now.
+
+        `_cross_pos` is in viewport coordinates and mouse moves only update it
+        when the cursor moves.  When the viewport moves under a resting cursor
+        instead (a sidebar opening, the window resizing), or the crosshair is
+        switched on by key, it is read from the cursor directly.
+        """
+        if self._crosshair:
+            pt = self.viewport().mapFromGlobal(QCursor.pos())
+            inside = self.isVisible() and self.viewport().rect().contains(pt)
+            self._cross_pos = pt if inside else None
+        self.viewport().update()
 
     def reset_zoom(self):
         if self._grid_widget is not None:
@@ -4571,6 +4608,7 @@ class ImageView(QGraphicsView):
         if self._fit is not None:
             _fitter = getattr(self, f"fit_{self._fit}")
             _fitter()   # keep fit state after resize
+        self._sync_crosshair_to_cursor()
 
 
 class InfoPanel(QTextEdit):

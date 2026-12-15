@@ -83,8 +83,7 @@ Triggered by `:`. Type a command and press Enter to execute; Escape or Backspace
 | `:fit width` / `:fit-width` | Fit image width to viewport |
 | `:fit-off` | Stop fitting; keep the current zoom |
 | `:zoom N` | Set zoom to N% (e.g. `:zoom 50`, `:zoom 200`) |
-| `:crosshair [on\|off]` | Toggle or set a crosshair through the cursor, projected into every grid pane (Ctrl+Shift+X) |
-| `:crosshair-off` | Hide the crosshair |
+| `:crosshair [on\|off]` | Toggle (bare `:crosshair` + Enter) or set a crosshair through the cursor, projected into every grid pane (Ctrl+Shift+X) |
 | `:fullscreen` | Toggle fullscreen |
 | `:mode tap\|seek\|pin` | Switch navigation mode |
 | `:switch-last` | Toggle between current and previous position (same as Spacebar) |

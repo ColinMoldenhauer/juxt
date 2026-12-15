@@ -44,7 +44,7 @@ These bindings work identically regardless of which mode is active.
 
 ### Crosshair
 
-`:crosshair` (or `Ctrl+Shift+X`) draws a horizontal and a vertical line through the cursor, spanning the whole image. On a figure whose subplots share an x or y axis, this reads a point in one subplot off against all the others. In grid view the crosshair is projected into every pane at the same image position, so the same data point is marked in each of the congruent plots. The lines follow the cursor while you pan, zoom and step through images, and disappear when it leaves the image. `:crosshair` toggles, `:crosshair on|off` sets, `:crosshair-off` hides it.
+`:crosshair` (or `Ctrl+Shift+X`) draws a horizontal and a vertical line through the cursor, spanning the whole image. On a figure whose subplots share an x or y axis, this reads a point in one subplot off against all the others. In grid view the crosshair is projected into every pane at the same image position, so the same data point is marked in each of the congruent plots. The lines follow the cursor while you pan, zoom and step through images, and disappear when it leaves the image. `:crosshair` toggles, `:crosshair on|off` sets it. Switched on, or with the image moving under a resting cursor (a sidebar opening, the window resizing), it is drawn at the cursor right away.
 
 ### Other
 
@@ -180,7 +180,6 @@ Press `:` to open command mode. The status bar shows your input and a [fuzzy-fil
 | `:fit-off` | Stop fitting and keep the current zoom |
 | `:zoom N` | Set zoom to N% (e.g. `:zoom 50`, `:zoom 200`) |
 | `:crosshair [on\|off]` | Toggle or set the [crosshair](#crosshair) (same as `Ctrl+Shift+X`) |
-| `:crosshair-off` | Hide the crosshair |
 | `:fullscreen` | Toggle fullscreen |
 | `:mode tap` | Switch to tap mode |
 | `:mode seek` | Switch to seek mode |
