@@ -521,30 +521,34 @@ def sftp_listdir(sftp):
 # that option.  Read by `_parse_axis_pins` in juxt/__main__.py, not argparse.
 PIN_OPTION = "--pin"
 
-# Mirrors the parser in juxt/__main__.py, plus PIN_OPTION; kept in sync by a test.
-CLI_OPTIONS = [
-    "-a", "--auto",
-    "-h", "--help",
-    "-V", "--version",
-    "-s", "--separator",
-    "--axis-h", "--axis-v",
-    "--cached", "--cache-dir",
-    "--full-path",
-    "--grid", "--grid-layout", "--grid-values",
-    "--info", "--no-info",
-    "--keys", "--no-keys",
-    "--list-axes",
-    "--subset-interactive",
-    "--max-depth",
-    "--name",
-    "--no-sharex", "--no-sharey", "--no-watch",
-    PIN_OPTION,
-    "--save",
-    "--squeeze",
-    "--status-bar", "--no-status-bar",
-    "--template-axis",
-    "--watch-interval",
-]
+# The options by what they are for, in the order they are offered (the groups
+# of `juxt --help`).  A short form sits next to its long one.  Together they
+# mirror the parser in juxt/__main__.py, plus PIN_OPTION; a test keeps them in sync.
+CLI_OPTION_GROUPS: dict[str, list[str]] = {
+    "pins": [PIN_OPTION],
+    "detection": ["-s", "--separator", "-a", "--auto", "--max-depth", "--template-axis",
+                  "--full-path", "--squeeze", "--subset-interactive"],
+    "remote": ["--cached", "--cache-dir", "--watch-interval", "--no-watch"],
+    "panels": ["--info", "--no-info", "--status-bar", "--no-status-bar", "--keys", "--no-keys"],
+    "grid": ["--grid", "--grid-layout", "--grid-values", "--no-sharex", "--no-sharey"],
+    "start view": ["--axis-h", "--axis-v", "--name"],
+    "output": ["--list-axes", "--save", "-h", "--help", "-V", "--version"],
+}
+CLI_OPTIONS = [opt for group in CLI_OPTION_GROUPS.values() for opt in group]
+
+
+def offered_options(cur: str) -> list[str]:
+    """The options worth listing for the word *cur*, in group order.
+
+    A bare `-` offers the short ones only.  The `--no-X` negations stay out of
+    a plain `--` listing, where they would double it, and appear once `--n` is
+    typed.  Whatever *cur* spells out in full is always offered.
+    """
+    if cur == "-":
+        return [o for o in CLI_OPTIONS if not o.startswith("--")]
+    return [o for o in CLI_OPTIONS
+            if o.startswith(cur) and (cur.startswith("--n") or not o.startswith("--no-"))]
+
 
 # Options taking a value juxt cannot know before the images are scanned.
 _OPAQUE_VALUE_OPTIONS = {
@@ -849,7 +853,10 @@ def cli_complete(cur: str, prev: str = "", words: list[str] | None = None) -> li
                     if (pin := _pin_group(flag, vals, names))}
             pins = [f"--{n}" for n in names
                     if not is_reserved_axis_name(n) and f"--{n}" not in used]
-            return [o for o in pins + CLI_OPTIONS if o.startswith(cur)]
+            if cur == "-":
+                return offered_options(cur)
+            # Pins first: with a template on the line they are what is wanted most.
+            return [o for o in pins if o.startswith(cur)] + offered_options(cur)
 
     # An option placed before PATH is not in `groups`, but may be the previous word.
     if prev in _OPAQUE_VALUE_OPTIONS and not (groups and groups[-1][0] == prev):
