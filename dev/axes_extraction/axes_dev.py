@@ -4,6 +4,7 @@
     python axes_dev.py OUT                      # all scenarios, all algorithms available
     python axes_dev.py OUT --scenarios single grid subplots --repeats 3
     python axes_dev.py OUT --real ~/plots_annotated   # adds your own images (see scenarios.real)
+    python axes_dev.py --scenarios subplots clutter --repeats 1 --show   # browse in a window, no files
     python axes_dev.py --list
 
 Writes into OUT:
@@ -20,6 +21,7 @@ orange dotted = graph that was missed, grey = detection on an ignored frame (col
 from __future__ import annotations
 
 import argparse
+import math
 import csv
 import sys
 import time
@@ -27,7 +29,8 @@ from pathlib import Path
 
 import matplotlib
 
-matplotlib.use("Agg")
+if "--show" not in sys.argv:                                    # keep the GUI backend for --show
+    matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
@@ -37,11 +40,8 @@ import scenarios  # noqa: E402
 from evaluate import match, summarise  # noqa: E402
 
 
-def draw_overlay(case, algo, dets, res, path: Path):
-    """The input image at native size with GT and detections on top."""
-    H, W = case.rgb.shape[:2]
-    fig = plt.figure(figsize=(W / 100, H / 100), dpi=100)
-    ax = fig.add_axes([0, 0, 1, 1])
+def paint(ax, case, algo, dets, res, fontsize=8):
+    """The input image with GT and detections on top, drawn onto *ax*."""
     ax.imshow(case.rgb, interpolation="nearest")
     ax.axis("off")
 
@@ -64,10 +64,49 @@ def draw_overlay(case, algo, dets, res, path: Path):
         label = (f"{algo}: tp {len(res.tp)}/{res.n_gt}  fp {len(res.fp)}  "
                  f"err {np.median(res.errs):.2f}px  {res.ms:.0f}ms" if res.tp else
                  f"{algo}: tp 0/{res.n_gt}  fp {len(res.fp)}  {res.ms:.0f}ms")
-    ax.text(4, 4, label, va="top", ha="left", fontsize=8, family="monospace",
+    ax.text(4, 4, label, va="top", ha="left", fontsize=fontsize, family="monospace",
             bbox=dict(fc="w", ec="0.5", alpha=0.85, pad=2))
+
+
+def draw_overlay(case, algo, dets, res, path: Path):
+    """Write the painted image at native size (same pixels as the input)."""
+    H, W = case.rgb.shape[:2]
+    fig = plt.figure(figsize=(W / 100, H / 100), dpi=100)
+    paint(fig.add_axes([0, 0, 1, 1]), case, algo, dets, res)
     fig.savefig(path)
     plt.close(fig)
+
+
+def browse(items):
+    """One window, a panel per algorithm (plus truth); left/right steps through the images."""
+    state = {"i": 0}
+    fig = plt.figure(figsize=(16, 9))
+
+    def render():
+        fig.clf()
+        case, outs = items[state["i"]]
+        panels = [("gt", None, None)] + outs
+        cols = math.ceil(math.sqrt(len(panels)))
+        rows = math.ceil(len(panels) / cols)
+        axes = fig.subplots(rows, cols, squeeze=False, gridspec_kw=dict(
+            left=0.01, right=0.99, bottom=0.01, top=0.94, wspace=0.02, hspace=0.04)).ravel()
+        for ax, (algo, dets, res) in zip(axes, panels):
+            paint(ax, case, algo, dets, res, fontsize=7)
+            ax.axis("off")
+        for ax in axes[len(panels):]:
+            ax.axis("off")
+        fig.suptitle(f"{case.name}   [{state['i'] + 1}/{len(items)}]   left/right: image   q: close", fontsize=10)
+        fig.canvas.draw_idle()
+
+    def on_key(e):
+        step = {"right": 1, "d": 1, "n": 1, " ": 1, "left": -1, "a": -1, "p": -1}.get(e.key, 0)
+        if step:
+            state["i"] = (state["i"] + step) % len(items)
+            render()
+
+    fig.canvas.mpl_connect("key_press_event", on_key)
+    render()
+    return fig
 
 
 def fmt(v, spec=".2f"):
@@ -96,11 +135,12 @@ def main(argv=None) -> int:
     ap.add_argument("--min-frac", type=float, default=1 / 6, help="smallest graph side as share of the image side (0 = off)")
     ap.add_argument("--neutral", action="store_true", help="find lines in unsaturated ink only")
     ap.add_argument("--no-overlays", action="store_true")
+    ap.add_argument("--show", action="store_true", help="open a window to browse the results (OUT then optional)")
     ap.add_argument("--list", action="store_true")
     a = ap.parse_args(argv)
 
     avail = detectors.available()
-    if a.list or a.out is None:
+    if a.list or (a.out is None and not a.show):
         print("scenarios:", " ".join(scenarios.SCENARIOS))
         for name, ok in avail.items():
             dep = detectors.EXTRACTORS[name][1]
@@ -120,10 +160,13 @@ def main(argv=None) -> int:
         cases += scenarios.real(a.real)
     params = detectors.Params(refine=not a.no_refine, min_ticks=a.min_ticks, neutral=a.neutral, min_frac=a.min_frac)
 
-    (a.out / "overlay").mkdir(parents=True, exist_ok=True)
-    rows, per_algo, per_scen = [], {n: [] for n in algos}, {}
+    write = a.out is not None
+    if write:
+        (a.out / "overlay").mkdir(parents=True, exist_ok=True)
+    rows, per_algo, per_scen, shown = [], {n: [] for n in algos}, {}, []
     for case in cases:
-        if not a.no_overlays:
+        outs = []
+        if write and not a.no_overlays:
             draw_overlay(case, "gt", None, None, a.out / "overlay" / f"{case.name}_gt.png")
         if not case.gt:
             print(f"{case.name}: no ground truth, only drawn")
@@ -144,14 +187,17 @@ def main(argv=None) -> int:
                          "det": res.n_det, "tp": len(res.tp), "fp": len(res.fp), "fn": len(res.fn),
                          "med_err": float(np.median(res.errs)) if res.tp else float("nan"),
                          "max_err": float(res.errs.max()) if res.tp else float("nan"), "ms": ms})
-            if not a.no_overlays:
+            outs.append((algo, dets, res))
+            if write and not a.no_overlays:
                 draw_overlay(case, algo, dets, res, a.out / "overlay" / f"{case.name}_{algo}.png")
+        shown.append((case, outs))
         print(f"{case.name}: done", flush=True)
 
-    with open(a.out / "results.csv", "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=list(rows[0]))
-        w.writeheader()
-        w.writerows(rows)
+    if write:
+        with open(a.out / "results.csv", "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(rows[0]))
+            w.writeheader()
+            w.writerows(rows)
 
     # overall per algorithm
     overall = [{"algo": n, **summarise(per_algo[n])} for n in algos if per_algo[n]]
@@ -171,9 +217,13 @@ def main(argv=None) -> int:
         for s in scen:
             md += f"| {s} | " + " | ".join(
                 fmt(summarise(per_scen[(s, n)])[key]) if (s, n) in per_scen else "-" for n in algos) + " |\n"
-    (a.out / "summary.md").write_text(md)
     print("\n" + md)
-    print(f"overlays: juxt \"{a.out}/overlay/{{scenario}}_{{variant}}_{{algo}}.png\"")
+    if write:
+        (a.out / "summary.md").write_text(md)
+        print(f"overlays: juxt \"{a.out}/overlay/{{scenario}}_{{variant}}_{{algo}}.png\"")
+    if a.show and shown:
+        browse(shown)
+        plt.show()
     return 0
 
 

@@ -16,9 +16,13 @@ python $S --list                                   # scenarios, which extractors
 python $S ~/data/juxt_axes_extraction/run1         # everything, 2 variants per scenario
 python $S OUT --scenarios single grid subplots --repeats 5 --algos runs runs-ticks
 python $S OUT --neutral                            # find lines in unsaturated ink only
+python $S --scenarios boxes subplots --repeats 1 --show   # browse in a window, no files (OUT optional)
 python $S OUT --real ~/plots_annotated             # add your own annotated images
 juxt "OUT/overlay/{scenario}_{variant}_{algo}.png" # flip through the results
 ```
+
+`--show` opens one window with a panel per algorithm plus the truth; left/right (or a/d, n/p, space)
+step through the images.  It needs a GUI matplotlib backend; with `OUT` given it also writes the files.
 
 `OUT` gets `overlay/` (one PNG per image and algorithm, plus `_gt`), `results.csv`
 (per image) and `summary.md` (the tables).  Overlay colours: green dashed = truth,
