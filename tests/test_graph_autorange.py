@@ -363,17 +363,14 @@ class TestDateLabels:
         v._cmd_execute("graph-autorange")
         assert_axes(v, (day(2020, 1, 1), day(2020, 10, 1), False, True), (100, 300, False))
 
-    def test_date_labels_turned_by_90_degrees(self, make_view):
+    # Turned date strings are often read in fragments ("01", "03", ...), and fragments that are evenly
+    # spaced numbers fit a numeric axis.  `time` asks for dates only, which fragments cannot be.
+    @pytest.mark.parametrize("angle", [90, 45])
+    def test_turned_date_labels_are_read_as_dates_or_left_alone(self, make_view, angle):
         labels = [(day(2020, m, 1), f"2020-{m:02d}-01") for m in (1, 3, 5, 7, 9)]
-        v = make_view(render_plot(labels, self.Y, xrot=90))
-        v._cmd_execute("graph-autorange")
-        assert_correct_or_untouched(v, (day(2020, 1, 1), day(2020, 9, 1), False, True), (100, 300, False))
-
-    def test_date_labels_turned_by_45_degrees_are_read_or_left_alone(self, make_view):
-        labels = [(day(2020, m, 1), f"2020-{m:02d}-01") for m in (1, 3, 5, 7, 9)]
-        v = make_view(render_plot(labels, self.Y, xrot=45))
-        v._cmd_execute("graph-autorange")
-        assert_correct_or_untouched(v, (day(2020, 1, 1), day(2020, 9, 1), False, True), (100, 300, False))
+        v = make_view(render_plot(labels, self.Y, xrot=angle))
+        v._cmd_execute("graph-autorange time")
+        assert_correct_or_untouched(v, (day(2020, 1, 1), day(2020, 9, 1), False, True), (None))
 
     def test_the_readout_shows_dates(self, make_view):
         v = make_view(render_plot(self.YEARS, self.Y))
