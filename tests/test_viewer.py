@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QColor, QPixmap, QTextCursor
 
 from juxt import theme as _theme
@@ -3668,12 +3668,88 @@ class TestCrosshair:
         v._cmd_execute("crosshair off")
         assert v._crosshair is False
 
-    def test_crosshair_off_command(self, image_view):
+    def test_enter_on_bare_name_toggles(self, image_view, qtbot):
+        """`:crosshair` + Enter toggles at once; no on/off prompt in between."""
+        v = image_view
+        qtbot.keyClicks(v, ":crosshair")
+        qtbot.keyClick(v, Qt.Key_Return)
+        assert v._cmd is None and v._crosshair is True
+        qtbot.keyClicks(v, ":crosshair")
+        qtbot.keyClick(v, Qt.Key_Return)
+        assert v._cmd is None and v._crosshair is False
+
+    def test_space_still_offers_on_off(self, image_view, qtbot):
+        v = image_view
+        qtbot.keyClicks(v, ":crosshair ")
+        assert v._cmd["phase"] == "arg" and v._cmd["verb"] == "crosshair"
+        qtbot.keyClicks(v, "of")
+        qtbot.keyClick(v, Qt.Key_Return)
+        assert v._crosshair is False
+
+    def test_keybinding_toggles(self, viewer_config, mini_pixmaps, qtbot):
+        from juxt.settings import _DEFAULT_KEYBINDINGS
+        from juxt.viewer import MainWindow
+
+        w = MainWindow(viewer_config, mini_pixmaps, watch=False,
+                       keybindings=dict(_DEFAULT_KEYBINDINGS))
+        qtbot.addWidget(w)
+        mods = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
+        qtbot.keyClick(w.view, Qt.Key_X, mods)
+        assert w.view._crosshair is True
+        qtbot.keyClick(w.view, Qt.Key_X, mods)
+        assert w.view._crosshair is False
+
+    def _fake_cursor(self, monkeypatch, view, x, y):
+        """Pretend the mouse rests at viewport point (x, y) of *view*."""
+        import juxt.viewer as viewer_mod
+
+        gpos = view.viewport().mapToGlobal(QPoint(x, y))
+
+        class _Cursor:
+            @staticmethod
+            def pos():
+                return gpos
+
+        monkeypatch.setattr(viewer_mod, "QCursor", _Cursor)
+
+    def test_switching_on_puts_it_under_the_resting_cursor(self, image_view, monkeypatch):
+        """On by key with the mouse still: drawn at once, not on the next move."""
+        v = image_view
+        self._fake_cursor(monkeypatch, v, 100, 120)
+        v._cmd_execute("crosshair on")
+        assert (v._cross_pos.x(), v._cross_pos.y()) == (100, 120)
+
+    def test_resting_cursor_outside_shows_nothing(self, image_view, monkeypatch):
+        v = image_view
+        self._fake_cursor(monkeypatch, v, -50, 120)
+        v._cmd_execute("crosshair on")
+        assert v._cross_pos is None
+
+    def test_resize_follows_the_resting_cursor(self, image_view, monkeypatch):
+        """A sidebar opening moves the viewport under the cursor: the crosshair
+        is re-read from the cursor rather than left at the old viewport point."""
         v = image_view
         v._cmd_execute("crosshair on")
-        v._cmd_execute("crosshair-off")
-        assert v._crosshair is False
-        assert v._flash_msg == "crosshair off"
+        self._move(v, 100, 120)
+        self._fake_cursor(monkeypatch, v, 40, 120)   # viewport moved right by 60
+        v.resize(700, 600)
+        assert (v._cross_pos.x(), v._cross_pos.y()) == (40, 120)
+
+    def test_grid_resize_follows_the_resting_cursor(self, image_view, monkeypatch):
+        v = image_view
+        v._cmd_execute("crosshair on")
+        v._cmd_execute("grid sensor")
+        grid = v._grid_widget
+        grid.resize(800, 600)
+        grid.show()
+        cells = grid._cells
+        gpos = cells[1].viewport().mapToGlobal(QPoint(30, 40))
+        self._fake_cursor(monkeypatch, cells[1], 30, 40)
+        grid.resize(700, 600)   # the right pane moves left under the cursor
+        src = cells[0]._cross_src
+        assert src is not None and src[0] is cells[1]
+        assert src[1] == cells[1].viewport().mapFromGlobal(gpos)
+        assert src[1] != QPoint(30, 40)
 
     def test_invalid_argument_leaves_state(self, image_view):
         v = image_view
@@ -3685,8 +3761,8 @@ class TestCrosshair:
         from juxt.settings import _DEFAULT_KEYBINDINGS
         from juxt.viewer import _CMD_ARGS, _COMMAND_HELP, _COMMANDS
 
-        for cmd in ("crosshair", "crosshair-off"):
-            assert cmd in _COMMANDS and cmd in _COMMAND_HELP
+        assert "crosshair" in _COMMANDS and "crosshair" in _COMMAND_HELP
+        assert "crosshair-off" not in _COMMANDS
         assert _CMD_ARGS["crosshair"] == ["on", "off"]
         assert _DEFAULT_KEYBINDINGS["Ctrl+Shift+X"] == "crosshair"
 
