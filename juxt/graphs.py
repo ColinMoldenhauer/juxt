@@ -180,6 +180,10 @@ class GraphSet:
                 return g
         return None
 
+    def clear(self) -> None:
+        self.graphs.clear()
+        self.selected = 0
+
     def copy(self) -> "GraphSet":
         out = GraphSet()
         out.graphs = [Graph(g.name, g.p0, g.p1, GraphAxis(**vars(g.x)), GraphAxis(**vars(g.y)))

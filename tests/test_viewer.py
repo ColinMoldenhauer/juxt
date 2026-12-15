@@ -3879,7 +3879,7 @@ class TestZeroKeyFits:
 
 
 class TestGraphReadout:
-    """:add-graph, :graph-range and the value readout (single view; images are 100x100)."""
+    """:graph-add, :graph-range and the value readout (single view; images are 100x100)."""
 
     def _vp(self, view, x, y):
         """Viewport point of the image pixel (x, y)."""
@@ -3899,7 +3899,7 @@ class TestGraphReadout:
         view.mousePressEvent(self._event(view, QEvent.Type.MouseButtonPress, x, y, button))
 
     def _place(self, view, p0=(10, 90), p1=(90, 10)):
-        view._cmd_execute("add-graph")
+        view._cmd_execute("graph-add")
         self._click(view, *p0)
         self._click(view, *p1)
 
@@ -3913,7 +3913,7 @@ class TestGraphReadout:
 
     def test_two_clicks_place_a_graph_without_panning(self, image_view):
         v = image_view
-        v._cmd_execute("add-graph")
+        v._cmd_execute("graph-add")
         assert v._graph_pending == []
         self._click(v, 10, 90)
         assert v._graph_pending == [pytest.approx((10, 90), abs=1)]
@@ -3926,7 +3926,7 @@ class TestGraphReadout:
 
     def test_click_outside_the_image_is_refused(self, image_view):
         v = image_view
-        v._cmd_execute("add-graph")
+        v._cmd_execute("graph-add")
         self._click(v, -50, 20)
         assert v._graph_pending == [] and "inside" in v._flash_msg
 
@@ -3938,21 +3938,21 @@ class TestGraphReadout:
 
     def test_escape_cancels(self, image_view, qtbot):
         v = image_view
-        v._cmd_execute("add-graph")
+        v._cmd_execute("graph-add")
         self._click(v, 10, 90)
         qtbot.keyClick(v, Qt.Key_Escape)
         assert v._graph_pending is None and not v._graph_set()
 
     def test_enter_takes_the_cursor_position(self, image_view, qtbot):
         v = image_view
-        v._cmd_execute("add-graph")
+        v._cmd_execute("graph-add")
         self._hover(v, 20, 80)
         qtbot.keyClick(v, Qt.Key_Return)
         assert v._graph_pending == [pytest.approx((20, 80), abs=1)]
 
     def test_command_mode_still_works_while_placing(self, image_view, qtbot):
         v = image_view
-        v._cmd_execute("add-graph")
+        v._cmd_execute("graph-add")
         qtbot.keyClicks(v, ":")
         assert v._cmd is not None and v._graph_pending == []
 
@@ -4068,7 +4068,7 @@ class TestGraphReadout:
         v = image_view
         v._cmd_execute(f"graph-readout {mode}")
         v._cmd_execute(f"graph-loupe {loupe}")
-        v._cmd_execute("add-graph")
+        v._cmd_execute("graph-add")
         self._hover(v, 5, 5)                     # the loupe reaches past the image edge
         assert not v.grab().isNull()
         self._click(v, 10, 90)
@@ -4078,12 +4078,110 @@ class TestGraphReadout:
         self._hover(v, 50, 50)
         assert v._graph_readout() is not None and not v.grab().isNull()
 
-    def test_hide_stops_tracking_and_painting(self, image_view):
+    def test_commands_were_renamed(self):
+        from juxt.viewer import _COMMANDS
+
+        assert "graph-add" in _COMMANDS and "add-graph" not in _COMMANDS
+        assert {"graph-clear", "graph-outline", "graph-labels"} <= set(_COMMANDS)
+        assert "graph-show" not in _COMMANDS
+
+    def test_nothing_is_drawn_by_default(self, image_view):
+        v = image_view
+        before = v.viewport().grab().toImage()
+        self._place(v)
+        self._hover(v, 2, 2)                              # outside the graph: no readout either
+        assert (v._graph_outline, v._graph_labels, v._graph_readout_on) == (False, False, True)
+        assert v.viewport().grab().toImage() == before    # no rectangle, no label, no corner dot
+
+    def test_readout_still_shows_with_the_outline_off(self, image_view):
         v = image_view
         self._place(v)
-        assert v._graph_active()
-        v._cmd_execute("graph-show off")
-        assert not v._graph_active()
+        quiet = v.viewport().grab().toImage()
+        self._hover(v, 50, 50)
+        assert v._graph_readout() is not None
+        assert v.viewport().grab().toImage() != quiet
+
+    def test_outline_and_labels_are_separate_switches(self, image_view):
+        v = image_view
+        self._place(v)
+        self._hover(v, 2, 2)
+        bare = v.viewport().grab().toImage()
+        v._cmd_execute("graph-outline on")
+        outlined = v.viewport().grab().toImage()
+        assert outlined != bare
+        v._cmd_execute("graph-labels on")
+        assert v.viewport().grab().toImage() != outlined
+        v._cmd_execute("graph-outline off")                # labels hang on the outline
+        assert v.viewport().grab().toImage() == bare
+        v._cmd_execute("graph-labels")                     # bare toggles
+        assert v._graph_labels is False
+
+    def test_readout_can_be_hidden(self, image_view):
+        v = image_view
+        self._place(v)
+        self._hover(v, 50, 50)
+        shown = v.viewport().grab().toImage()
+        v._cmd_execute("graph-readout off")
+        assert v.viewport().grab().toImage() != shown and "off" in v._flash_msg
+        v._cmd_execute("graph-readout")                    # bare brings it back, in the same place
+        assert v._graph_readout_on and v._graph_readout_mode == "corner"
+        v._cmd_execute("graph-readout")                    # then toggles the position
+        assert v._graph_readout_mode == "cursor"
+        v._cmd_execute("graph-readout off")
+        v._cmd_execute("graph-readout corner")             # a position also switches it on
+        assert v._graph_readout_on and v._graph_readout_mode == "corner"
+        v._cmd_execute("graph-readout bogus")
+        assert "invalid" in v._flash_msg
+
+    def test_graph_clear_removes_the_graphs_of_this_set(self, image_view):
+        v = image_view
+        self._place(v)
+        self._place(v, (20, 80), (80, 20))
+        assert len(v._graph_set().graphs) == 2
+        v._cmd_execute("graph-clear")
+        assert not v._graph_set() and "cleared 2 graphs" in v._flash_msg
+        v._cmd_execute("graph-clear")
+        assert "no graphs to clear" in v._flash_msg
+        self._place(v)                                     # numbering starts afresh
+        assert v._graph_set().current().name == "G1"
+
+    def test_graph_clear_all_reaches_every_image(self, image_view):
+        v = image_view
+        v._cmd_execute("graph-share off")
+        self._place(v)
+        v.pos[0] = 1
+        v._refresh()
+        self._place(v)
+        v._cmd_execute("graph-clear")                      # only this image
+        assert not v._graph_set()
+        v.pos[0] = 0
+        v._refresh()
+        assert v._graph_set()
+        v._cmd_execute("graph-clear all")
+        assert not v._graph_set() and "cleared 1 graph" in v._flash_msg
+
+    def test_the_loupe_slides_smoothly_between_pixels(self, image_view):
+        from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
+
+        from juxt.viewer import _paint_loupe
+
+        pm = QPixmap(100, 100)
+        pm.fill(QColor(255, 255, 255))
+        p = QPainter(pm)
+        p.fillRect(60, 0, 40, 100, QColor(0, 0, 0))           # a vertical edge at x = 60
+        p.end()
+
+        def shot(x):
+            img = QImage(300, 300, QImage.Format_RGB32)
+            img.fill(QColor(200, 200, 200))
+            painter = QPainter(img)
+            _paint_loupe(image_view, painter, pm, QPointF(x, 50), QPoint(150, 150))
+            painter.end()
+            return img
+
+        a, b, c = shot(50.0), shot(50.2), shot(50.4)
+        assert a != b and b != c                              # sub-pixel moves show
+        assert shot(50.2) == shot(50.2)                       # and are repeatable
 
     def test_dialog_tokens_round_trip_through_apply_range(self, image_view, qtbot):
         from juxt.dialogs import GraphRangeDialog
@@ -4219,9 +4317,24 @@ class TestGraphDetect:
         before = v.viewport().grab().toImage()
         v._cmd_execute("graph-detect")
         assert v.viewport().grab().toImage() != before
-        v._cmd_execute("graph-show off")
-        v._cmd_execute("graph-detect")                               # detecting shows the outlines again
-        assert v._graph_show
+
+    def test_the_hint_returns_after_a_toggle(self, plot_view, qtbot):
+        v = plot_view
+        v._cmd_execute("graph-detect")
+        qtbot.keyClick(v, Qt.Key_2)
+        assert "candidate 2 off" in v._flash_msg
+        v._clear_flash()                                     # the short message times out
+        assert "Enter adds" in v._flash_msg and "(off: 2)" in v._flash_msg
+        qtbot.keyClick(v, Qt.Key_2)
+        v._clear_flash()
+        assert "(off" not in v._flash_msg
+
+    def test_no_hint_once_the_candidates_are_gone(self, plot_view, qtbot):
+        v = plot_view
+        v._cmd_execute("graph-detect")
+        qtbot.keyClick(v, Qt.Key_Escape)
+        v._clear_flash()
+        assert not v._flash_msg
 
     def test_grid_view_is_refused(self, plot_view):
         v = plot_view

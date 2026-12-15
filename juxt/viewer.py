@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Literal
 
 from PySide6.QtCore import (
-    QEvent, Qt, QFileSystemWatcher, QPoint, QPointF, QRectF, QTimer, QUrl, Signal,
+    QEvent, Qt, QFileSystemWatcher, QPoint, QPointF, QRect, QRectF, QTimer, QUrl, Signal,
 )
 from PySide6.QtGui import (
     QColor,
@@ -525,7 +525,6 @@ def _keybinding_conflicts(
 
 
 _COMMANDS = [
-    "add-graph",
     "axis-auto",
     "axis-h",
     "axis-v",
@@ -540,17 +539,20 @@ _COMMANDS = [
     "fit-off",
     "fit-width",
     "fullscreen",
+    "graph-add",
+    "graph-clear",
     "graph-copy",
     "graph-detect",
+    "graph-labels",
     "graph-load",
     "graph-loupe",
+    "graph-outline",
     "graph-persist",
     "graph-range",
     "graph-readout",
     "graph-save",
     "graph-select",
     "graph-share",
-    "graph-show",
     "grid",
     "grid-dialog",
     "grid-layout",
@@ -596,15 +598,17 @@ _CMD_ARGS: dict[str, list[str]] = {
     "change-key": [],
     "crosshair": ["on", "off"],
     "dim-missing": ["on", "off"],
+    "graph-clear": ["all"],
+    "graph-labels": ["on", "off"],
     "graph-load": [],    # free text: path; empty -> file dialog
     "graph-loupe": ["on", "off"],
+    "graph-outline": ["on", "off"],
     "graph-persist": ["on", "off"],
     "graph-save": [],    # free text: path; empty -> file dialog
-    "graph-readout": ["corner", "cursor"],
+    "graph-readout": ["corner", "cursor", "on", "off"],
     "graph-range": [],   # free text: XMIN XMAX YMIN YMAX [xlog] [ylog]
     "graph-select": [],  # free text: graph name
     "graph-share": ["on", "off"],
-    "graph-show": ["on", "off"],
     "grid": [],
     "grid-layout": [],
     "grid-sharex": ["on", "off"],
@@ -639,9 +643,9 @@ _FREE_TEXT_ARGS = {"change-key", "graph-load", "graph-range", "graph-save", "gra
 
 # Commands whose argument is optional: Enter on the bare name runs it without
 # one (a toggle), while a space still moves on to the argument options.
-_BARE_ON_ENTER = {"crosshair", "graph-load", "graph-loupe", "graph-persist", "graph-range",
-                  "graph-readout", "graph-save", "graph-select", "graph-share", "graph-show",
-                  "remove-graph"}
+_BARE_ON_ENTER = {"crosshair", "graph-clear", "graph-labels", "graph-load", "graph-loupe",
+                  "graph-outline", "graph-persist", "graph-range", "graph-readout", "graph-save",
+                  "graph-select", "graph-share", "remove-graph"}
 
 _SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
@@ -695,9 +699,12 @@ _COMMAND_HELP: dict[str, str] = {
     "copy-cli-command": "copy a juxt command line that reopens this view (axes, values, grid)",
     "reveal":       "show the current image file in the system file manager",
     "crosshair":    "toggle a crosshair through the cursor, across every grid pane  (on / off to set)",
-    "add-graph":    "mark a plot area by two clicks, (0,0) then (1,1) corner, to read data values off it",
+    "graph-add":    "mark a plot area by two clicks, (0,0) then (1,1) corner, to read data values off it",
+    "graph-clear":  "remove the graphs of this image (or pattern); `all` removes those of every image",
+    "graph-outline": "outline the graphs in the figure  (on / off; off by default)",
+    "graph-labels": "name the outlined graphs  (on / off; off by default)",
     "graph-range":  "set the data values of a graph  (XMIN XMAX YMIN YMAX [xlog] [ylog]; bare opens a form)",
-    "graph-readout": "where the data values show: in the bottom left corner, or next to the cursor  (corner / cursor)",
+    "graph-readout": "the data values under the cursor: bottom left corner or next to the cursor, or hidden  (corner / cursor / on / off)",
     "graph-detect": "find the plot areas of this image and offer them as graphs  (Enter adds, 1-9 toggles, Esc dismisses)",
     "graph-loupe":  "magnifier next to the cursor while placing a corner  (on / off)",
     "graph-save":   "save the graphs to a YAML file  (bare opens a file dialog); they are also kept per pattern automatically",
@@ -705,7 +712,6 @@ _COMMAND_HELP: dict[str, str] = {
     "graph-persist": "keep the graphs per pattern in ~/.juxt/graphs between sessions  (on / off)",
     "graph-select": "select a graph by name, or the next one",
     "graph-share":  "use the same graphs for every image of the pattern  (on / off; on by default)",
-    "graph-show":   "show or hide the graph outlines and the value readout  (on / off)",
     "graph-copy":   "copy the data values under the cursor  (also middle-click)",
     "remove-graph": "remove the selected graph, or the one named",
     "dim-missing":  "mark sidebar values with no file at the current position  (on / off)",
@@ -911,9 +917,10 @@ def _window_title(
     return f"juxt | {lead}{path}" + (f" {pins}" if pins else "")
 
 
-_GRAPH_VERBS = {"add-graph", "graph-copy", "graph-detect", "graph-load", "graph-loupe", "graph-persist",
+_GRAPH_VERBS = {"graph-add", "graph-clear", "graph-copy", "graph-detect", "graph-labels", "graph-load",
+                "graph-loupe", "graph-outline", "graph-persist",
                 "graph-range", "graph-readout", "graph-save", "graph-select", "graph-share",
-                "graph-show", "remove-graph"}
+                "remove-graph"}
 
 # Graph commands whose first argument may name the graph they act on.
 _GRAPH_TARGET_VERBS = {"graph-range", "graph-select", "remove-graph"}
@@ -926,14 +933,11 @@ def _paint_loupe(view: QGraphicsView, painter: QPainter, pixmap: QPixmap, scene_
                  hover: QPoint) -> QRectF:
     """Draw a magnified patch of *pixmap* around *scene_pt* next to the cursor.
 
-    The centre pixel is marked by a cross, so a corner can be placed to the
-    pixel.  Returns the box it took, to put a hint next to it.
+    The cross marks the exact point, which sits at the centre of the patch.
+    Returns the box it took, to put a hint next to it.
     """
     n, z = _LOUPE_PIXELS, _LOUPE_ZOOM
     size = n * z
-    cx, cy = math.floor(scene_pt.x()), math.floor(scene_pt.y())
-    patch = pixmap.copy(cx - n // 2, cy - n // 2, n, n).scaled(
-        size, size, Qt.IgnoreAspectRatio, Qt.FastTransformation)
     vw, vh = view.viewport().width(), view.viewport().height()
     x, y = hover.x() + 22, hover.y() - 22 - size
     if x + size > vw:
@@ -942,8 +946,18 @@ def _paint_loupe(view: QGraphicsView, painter: QPainter, pixmap: QPixmap, scene_
         y = hover.y() + 22
     box = QRectF(x, y, size, size)
     painter.fillRect(box, QColor(255, 255, 255))
-    painter.drawPixmap(int(x), int(y), patch)
-    mid = n // 2 * z + z / 2
+    # Centred on the exact point, so the patch slides smoothly instead of jumping a pixel.
+    px, py = scene_pt.x(), scene_pt.y()
+    src = QRect(math.floor(px - n / 2) - 1, math.floor(py - n / 2) - 1, n + 3, n + 3).intersected(pixmap.rect())
+    painter.save()
+    painter.setClipRect(box)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform, False)
+    painter.translate(x + size / 2, y + size / 2)
+    painter.scale(z, z)
+    painter.translate(-px, -py)
+    painter.drawPixmap(src.topLeft(), pixmap, src)
+    painter.restore()
+    mid = size / 2
     for pen in (QPen(QColor(255, 255, 255, 190), 3), QPen(QColor(0, 0, 0, 230), 1)):
         painter.setPen(pen)
         painter.drawLine(QPointF(x + mid, y), QPointF(x + mid, y + size))
@@ -957,14 +971,16 @@ def _paint_loupe(view: QGraphicsView, painter: QPainter, pixmap: QPixmap, scene_
 def _paint_graphs(view: QGraphicsView, painter: QPainter, graphs, pending: list | None,
                   readout: tuple | None, hint: str | None, hover: QPoint | None,
                   loupe: tuple | None, at_cursor: bool, highlight=None,
-                  candidates: list | None = None) -> None:
+                  candidates: list | None = None, outline: bool = True, labels: bool = True) -> None:
     """Draw graph outlines, the corners placed so far, the loupe and the readout.
 
     *readout* is (graph, (x, y)) for the cursor position, or None; *hint* is a
     line of text for the cursor while a graph is being placed.  *loupe* is
     (pixmap, scene point) when the placement loupe is on.  The readout sits in
     the bottom left corner of the viewport, or next to the cursor if *at_cursor*.
-    *candidates* are the [l, t, r, b, on] rectangles :graph-detect offers.
+    *candidates* are the [l, t, r, b, on] rectangles :graph-detect offers.  The
+    graphs are outlined only with *outline* (and named with *labels*); the
+    *highlight* graph is always marked.
     """
     accent = QColor(_theme.current().accent)
     painter.save()
@@ -993,20 +1009,18 @@ def _paint_graphs(view: QGraphicsView, painter: QPainter, graphs, pending: list 
         box = view.mapFromScene(QRectF(QPointF(l, t), QPointF(r, b))).boundingRect()
         cur = g is graphs.current()
         painter.setBrush(Qt.NoBrush)
-        for pen in (QPen(QColor(255, 255, 255, 170), 3),
-                    QPen(accent if cur else QColor(0, 0, 0, 220), 1, Qt.DashLine)):
-            painter.setPen(pen)
-            painter.drawRect(box)
+        if outline:
+            for pen in (QPen(QColor(255, 255, 255, 170), 3),
+                        QPen(accent if cur else QColor(0, 0, 0, 220), 1, Qt.DashLine)):
+                painter.setPen(pen)
+                painter.drawRect(box)
         if g is highlight:
             painter.fillRect(box, QColor(accent.red(), accent.green(), accent.blue(), 60))
             painter.setPen(QPen(accent, 3))
             painter.drawRect(box)
-        o = view.mapFromScene(QPointF(*g.p0))
-        painter.setPen(QPen(accent, 1))
-        painter.setBrush(accent)
-        painter.drawEllipse(QPointF(o.x() + 0.5, o.y() + 0.5), 3.0, 3.0)
-        tag(box.left(), box.top() - fm.height() - 2, g.name + ("" if g.calibrated else " (uncalibrated)"),
-            accent if cur else QColor(0, 0, 0, 170))
+        if outline and labels:
+            tag(box.left(), box.top() - fm.height() - 2, g.name + ("" if g.calibrated else " (uncalibrated)"),
+                accent if cur else QColor(0, 0, 0, 170))
     for pt in pending or []:
         v = view.mapFromScene(QPointF(*pt))
         painter.setPen(QPen(accent, 2))
@@ -1630,10 +1644,12 @@ class ImageView(QGraphicsView):
         self._cross_pos: QPoint | None = None
         self.set_crosshair(crosshair)
 
-        # Graph readout (:add-graph).  Graphs sit in image pixels; _graph_pending
+        # Graph readout (:graph-add).  Graphs sit in image pixels; _graph_pending
         # holds the corners clicked so far while one is being placed.
         self._graphs = GraphStore()
-        self._graph_show: bool = True
+        self._graph_outline: bool = False         # rectangle in the figure
+        self._graph_labels: bool = False          # names beside the rectangles
+        self._graph_readout_on: bool = True       # value box while the cursor is over a graph
         self._graph_loupe: bool = True
         self._graph_readout_mode: str = "corner"   # or "cursor"
         # Graphs persist per pattern in graphs_dir (None: not at all).
@@ -2850,6 +2866,8 @@ class ImageView(QGraphicsView):
     def _clear_flash(self):
         self._flash_msg = None
         self.state_changed.emit()
+        if self._graph_candidates():                       # bring the :graph-detect hint back
+            self._flash(self._graph_cand_hint(), 600000)
 
     def _clear_active_axis(self):
         self._active_axis = None
@@ -4531,7 +4549,7 @@ class ImageView(QGraphicsView):
         if self._grid_widget is not None:
             return False
         return (self._graph_pending is not None or bool(self._graph_candidates())
-                or (self._graph_show and bool(self._graph_set())))
+                or bool(self._graph_set()))
 
     def _graph_readout(self):
         """(graph, (x, y)) for the graph the cursor is over, or None.
@@ -4554,11 +4572,11 @@ class ImageView(QGraphicsView):
                 pt = self.mapToScene(self._hover_pos)
                 if self.sceneRect().contains(pt):
                     loupe = (self._item.pixmap(), pt)
-        readout = None if pending is not None or not self._graph_show else self._graph_readout()
-        _paint_graphs(self, painter, self._graph_set() if self._graph_show else None, pending,
+        readout = None if pending is not None or not self._graph_readout_on else self._graph_readout()
+        _paint_graphs(self, painter, self._graph_set(), pending,
                       readout, hint, self._hover_pos, loupe, self._graph_readout_mode == "cursor",
-                      self._graph_cmd_target() if self._graph_show else None,
-                      self._graph_candidates())
+                      self._graph_cmd_target(), self._graph_candidates(),
+                      self._graph_outline, self._graph_labels)
 
     # ── graph persistence ────────────────────────────────────────────────────
 
@@ -4698,7 +4716,6 @@ class ImageView(QGraphicsView):
             self._flash("no image")
             return
         self._graph_pending = []
-        self._graph_show = True
         self.viewport().setCursor(Qt.CrossCursor)
         self._flash("click the (0,0) corner of the plot area, then the (1,1) corner  "
                     "(Esc cancels, Enter takes the cursor position)", 600000)
@@ -4783,15 +4800,20 @@ class ImageView(QGraphicsView):
                 cand.append(box + [True])
         self._graph_cand = cand or None
         self._graph_cand_key = self._key()
-        self._graph_show = True
         self.viewport().update()
         if not cand:
-            self._flash("no new graph found" if skipped else "no graph found: :add-graph marks one by hand")
+            self._flash("no new graph found" if skipped else "no graph found: :graph-add marks one by hand")
             return
-        n = len(cand)
-        self._flash(f"{n} graph{'s' if n > 1 else ''} found{f' ({skipped} already marked)' if skipped else ''}: "
-                    f"Enter adds{' them' if n > 1 else ''}, {'1-%d toggles, ' % min(n, 9) if n > 1 else ''}"
-                    "Esc dismisses", 600000)
+        self._graph_skipped = skipped
+        self._flash(self._graph_cand_hint(), 600000)
+
+    def _graph_cand_hint(self) -> str:
+        cand = self._graph_cand or []
+        n, skipped = len(cand), getattr(self, "_graph_skipped", 0)
+        off = [str(i) for i, c in enumerate(cand, 1) if not c[4]]
+        return (f"{n} graph{'s' if n > 1 else ''} found{f' ({skipped} already marked)' if skipped else ''}: "
+                f"Enter adds{' them' if n > 1 else ''}, {'1-%d toggles, ' % min(n, 9) if n > 1 else ''}"
+                f"Esc dismisses{f'  (off: {chr(44).join(off)})' if off else ''}")
 
     def _graph_cand_key_press(self, event) -> bool:
         """Keys while :graph-detect candidates are offered; True when *event* was taken."""
@@ -4808,7 +4830,7 @@ class ImageView(QGraphicsView):
         elif Qt.Key_1 <= k <= Qt.Key_9 and k - Qt.Key_1 < len(cand):
             c = cand[k - Qt.Key_1]
             c[4] = not c[4]
-            self._flash(f"graph candidate {k - Qt.Key_1 + 1} {'on' if c[4] else 'off'}", 600000)
+            self._flash(f"graph candidate {k - Qt.Key_1 + 1} {'on' if c[4] else 'off'}", 1200)
         else:
             return False
         self.viewport().update()
@@ -4826,11 +4848,27 @@ class ImageView(QGraphicsView):
             self.viewport().update()
             return
         where = "every image of the pattern" if self._graphs.shared else "this image"
-        self._flash(f"added {', '.join(added)} for {where}; :graph-range sets the data values")
+        self._flash(f"added {', '.join(added)} for {where}; :graph-outline shows them, :graph-range sets the data values")
+        self._graph_changed()
+
+    def _graph_clear(self, all_sets: bool = False):
+        """Remove the graphs of the image (or pattern) on show, or of every image."""
+        if all_sets:
+            n = sum(len(gs.graphs) for _, _, gs in self._graphs.items())
+            self._graphs.clear()
+        else:
+            gs = self._graph_set()
+            n = len(gs.graphs) if gs else 0
+            if gs:
+                gs.clear()
+        if not n:
+            self._flash("no graphs to clear")
+            return
+        self._flash(f"cleared {n} graph{'s' if n > 1 else ''}")
         self._graph_changed()
 
     def _graph_copy(self) -> bool:
-        r = self._graph_readout() if self._graph_show else None
+        r = self._graph_readout()
         if r is None:
             return False
         _, (vx, vy) = r
@@ -4839,15 +4877,18 @@ class ImageView(QGraphicsView):
         return True
 
     def _graph_command(self, verb: str, args: list[str], raw: list[str] | None = None):
-        if verb == "add-graph":
+        if verb == "graph-add":
             self.start_graph_placement()
+            return
+        if verb == "graph-clear":
+            self._graph_clear(all_sets=bool(args) and args[0] == "all")
             return
         if verb == "graph-detect":
             self._graph_detect()
             return
-        if verb in ("graph-share", "graph-show", "graph-loupe"):
-            cur = {"graph-share": self._graphs.shared, "graph-show": self._graph_show,
-                   "graph-loupe": self._graph_loupe}[verb]
+        if verb in ("graph-share", "graph-outline", "graph-labels", "graph-loupe"):
+            cur = {"graph-share": self._graphs.shared, "graph-outline": self._graph_outline,
+                   "graph-labels": self._graph_labels, "graph-loupe": self._graph_loupe}[verb]
             if not args:
                 on = not cur
             elif args[0] in ("on", "off"):
@@ -4859,8 +4900,10 @@ class ImageView(QGraphicsView):
                 self._graphs.set_shared(on, self._graph_label(), self._key())
             elif verb == "graph-loupe":
                 self._graph_loupe = on
+            elif verb == "graph-labels":
+                self._graph_labels = on
             else:
-                self._graph_show = on
+                self._graph_outline = on
             self._flash(f"{verb} {'on' if on else 'off'}")
             self._graph_changed()
             return
@@ -4868,17 +4911,19 @@ class ImageView(QGraphicsView):
             self._graph_file_command(verb, " ".join(raw or []).strip())
             return
         if verb == "graph-readout":
-            modes = ("corner", "cursor")
-            if not args:
-                mode = modes[1 - modes.index(self._graph_readout_mode)]
-            elif args[0] in modes:
-                mode = args[0]
+            if not args:                                   # bare: back on, else the other position
+                if self._graph_readout_on:
+                    self._graph_readout_mode = "cursor" if self._graph_readout_mode == "corner" else "corner"
+                self._graph_readout_on = True
+            elif args[0] in ("corner", "cursor"):
+                self._graph_readout_mode, self._graph_readout_on = args[0], True
+            elif args[0] in ("on", "off"):
+                self._graph_readout_on = args[0] == "on"
             else:
-                self._flash(f"invalid argument: {args[0]!r}  (corner / cursor)")
+                self._flash(f"invalid argument: {args[0]!r}  (corner / cursor / on / off)")
                 return
-            self._graph_readout_mode = mode
             self.viewport().update()
-            self._flash(f"graph readout: {mode}")
+            self._flash(f"graph readout: {self._graph_readout_mode if self._graph_readout_on else 'off'}")
             return
         if verb == "graph-copy":
             if not self._graph_copy():
@@ -4886,7 +4931,7 @@ class ImageView(QGraphicsView):
             return
         gs = self._graph_set()
         if not gs:
-            self._flash("no graph: :add-graph marks one")
+            self._flash("no graph: :graph-add marks one")
             return
         # An optional leading graph name; the selected graph otherwise.
         g = gs.current()

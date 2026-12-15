@@ -231,13 +231,15 @@ Some commands
 | `:zoom N` | set zoom to N% |
 | `:pattern [LABEL] PATH` | change the template without restarting; with several templates, `LABEL` picks the one to edit or add |
 | `:crosshair [on\|off]` | crosshair through the cursor, in every grid pane (`Ctrl+Shift+X`) |
-| `:add-graph` | mark a plot area by two clicks, the (0,0) then the (1,1) corner (Enter takes the cursor position, Esc cancels) |
+| `:graph-add` | mark a plot area by two clicks, the (0,0) then the (1,1) corner (Enter takes the cursor position, Esc cancels) |
 | `:graph-detect` | Find the plot areas of the image and offer them as graphs (Enter adds them, 1-9 toggles one, Esc dismisses) |
 | `:graph-range [NAME] XMIN XMAX YMIN YMAX [xlog] [ylog]` | Set the data values at the corners; bare `:graph-range` opens a form |
 | `:graph-select [NAME]` / `:remove-graph [NAME]` | Select (bare: next) or remove a graph |
 | `:graph-share [on\|off]` | One set of graphs for the whole pattern (default) or one per image |
-| `:graph-show [on\|off]` / `:graph-copy` | Show or hide outlines and readout; copy the values under the cursor (also middle-click) |
-| `:graph-readout [corner\|cursor]` / `:graph-loupe [on\|off]` | Where the values show (bottom left corner, or at the cursor); magnifier while placing a corner |
+| `:graph-outline [on\|off]` / `:graph-labels [on\|off]` | Draw the graph rectangles in the figure, and name them (both off by default) |
+| `:graph-copy` | Copy the values under the cursor (also middle-click) |
+| `:graph-clear [all]` | Remove the graphs of this image (or pattern); `all` removes those of every image |
+| `:graph-readout [corner\|cursor\|on\|off]` / `:graph-loupe [on\|off]` | Where the values show (bottom left corner, at the cursor, or hidden); magnifier while placing a corner |
 | `:graph-save [PATH]` / `:graph-load [PATH]` | Write the graphs to a YAML file, or replace them by those of one (bare: file dialog) |
 | `:graph-persist [on\|off]` | Keep the graphs per pattern in `~/.juxt/graphs` between sessions (default on) |
 | `:fullscreen` | toggle fullscreen |
