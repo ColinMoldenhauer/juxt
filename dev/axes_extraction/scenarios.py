@@ -281,26 +281,33 @@ def synthetic(names=None, repeats: int = 2, seed: int = 0) -> list[Case]:
 
 # ── annotated real images ────────────────────────────────────────────────────
 
-def real(folder: str | Path) -> list[Case]:
-    """Images in *folder* with annotations.
+def real(paths) -> list[Case]:
+    """Images (files, or folders of images) with optional annotations.
 
     Per image `NAME.json`: `{"graphs": [[l, t, r, b], ...], "ignore": [...]}` in
     pixel coordinates (pixel i spans [i, i+1), so juxt's scene coordinates fit
     after subtracting 0.5, done below for juxt graphs files).  Alternatively one
     `*.graphs.yaml` written by juxt's `:graph-save` for per-image graphs
     (`:graph-share off`); a set belongs to the image whose file name contains
-    every value of the set's `coord`.
+    every value of the set's `coord`.  An image without annotation is still run
+    through the algorithms, just not scored.
     """
     from PIL import Image
 
-    folder = Path(folder)
+    paths = [Path(p) for p in ([paths] if isinstance(paths, (str, Path)) else paths)]
+    exts = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp")
+    images = []
+    for p in paths:
+        images += sorted(q for q in p.iterdir() if q.suffix.lower() in exts) if p.is_dir() else [p]
+    folders = list(dict.fromkeys(p if p.is_dir() else p.parent for p in paths))
     juxt_sets = []
-    for f in sorted(folder.glob("*.graphs.yaml")) + sorted(folder.glob("*.graphs.yml")):
-        import yaml
-        juxt_sets += yaml.safe_load(f.read_text()).get("sets") or []
+    for folder in folders:
+        for f in sorted(folder.glob("*.graphs.yaml")) + sorted(folder.glob("*.graphs.yml")):
+            import yaml
+            juxt_sets += yaml.safe_load(f.read_text()).get("sets") or []
 
     cases = []
-    for img in sorted(p for p in folder.iterdir() if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".tif", ".tiff")):
+    for img in images:
         gt: list[RectT] = []
         ignore: list[RectT] = []
         sidecar = img.with_suffix(".json")
@@ -314,7 +321,9 @@ def real(folder: str | Path) -> list[Case]:
                 for g in s["graphs"]:
                     (x0, y0), (x1, y1) = g["p0"], g["p1"]
                     gt.append((min(x0, x1) - 0.5, min(y0, y1) - 0.5, max(x0, x1) - 0.5, max(y0, y1) - 0.5))
-        rgb = np.asarray(Image.open(img).convert("RGB")).copy()
+        im = Image.open(img).convert("RGBA")
+        flat = Image.new("RGBA", im.size, "white")              # transparent pixels become white
+        rgb = np.asarray(Image.alpha_composite(flat, im).convert("RGB")).copy()
         cases.append(Case("real", img.stem.replace("_", "-"), rgb, gt, ignore,
                           note="" if gt else "no annotation"))
     return cases

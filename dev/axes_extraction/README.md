@@ -85,6 +85,17 @@ thick lines), jpeg-noise (JPEG q=35 + noise).  `--repeats N` varies data and siz
 
 ## Your own images
 
+Just look at what the algorithms find in an image (no annotation needed; detections
+are drawn blue, nothing is scored):
+
+```bash
+python $S --image my_plot.png other.jpg folder_of_plots/ --show
+```
+
+`--image` takes files and folders (PNG, JPG, TIFF, BMP; transparent PNGs are flattened
+onto white) and skips the synthetic scenarios.  `--real` takes the same but adds the
+images to the synthetic ones.  With annotations (below) the images are scored as well.
+
 Put images in a folder and annotate each one in one of two ways (pixel coordinates,
 the centre of the first pixel is 0; juxt's scene coordinates are +0.5, handled for you):
 
@@ -94,19 +105,19 @@ the centre of the first pixel is 0; juxt's scene coordinates are +0.5, handled f
    A set is matched to the image whose file name contains every value of its `coord`.
    (Needs juxt with `graphs.py`, branch `feat/graph-readout`.)
 
-Images without annotation are only drawn (`_gt` overlay), not scored.
+Images without annotation are run through all algorithms but not scored.
 
 ## Findings (synthetic, 3 variants per scenario, `--min-frac` 1/6, 2026-12-15)
 
 | | precision | recall | F1 | hit2 | ms/img |
 |---|---|---|---|---|---|
-| `purepy` (stdlib) | 0.87 | 0.79 | 0.83 | 0.76 | 4 |
-| **`purepy-ticks`** (stdlib) | **0.95** | 0.79 | **0.86** | 0.76 | 4 |
+| `purepy` (stdlib) | 0.86 | 0.79 | 0.82 | 0.76 | 4 |
+| **`purepy-ticks`** (stdlib) | 0.94 | 0.79 | **0.86** | 0.76 | 4 |
 | `runs` | 0.86 | 0.76 | 0.81 | 0.76 | 16 |
 | `runs-ticks` | 0.95 | 0.76 | 0.84 | 0.76 | 16 |
 | `morph-ticks` | 0.95 | 0.76 | 0.84 | 0.76 | 23 |
 | `hough-ticks` | 0.94 | 0.64 | 0.76 | 0.64 | 9 |
-| `lsd-ticks` | 0.87 | 0.63 | 0.73 | 0.55 | 14 |
+| `lsd-ticks` | 0.87 | 0.64 | 0.74 | 0.55 | 14 |
 
 - The stdlib extractor is as accurate as the numpy one and 4x faster (no float ink map, the work is a few regexes on bytes).
 - The simple run-based extraction matches morphology and beats Hough and LSD in
@@ -120,6 +131,10 @@ Images without annotation are only drawn (`_gt` overlay), not scored.
 - `--neutral` fixes filled content that touches the axes (`imshow-cbar` F1 0 -> 1,
   hit2 +4 points) but adds false positives from black text (FP 12 -> 26 before the
   tick filter).
+- A tick exactly at the graph corner (for example a y tick at the axis bottom) makes a
+  line run past the corner.  `assemble` lets a line overshoot by up to ~12 px when no
+  other line crosses in between (so a gridline just above the real spine is not taken
+  for it).  Found on a custom image; the synthetic set had no such case.
 - Not yet covered: rotated or scanned figures, non-matplotlib styles (ggplot,
   Excel), axes without ticks, open-spine subplots with shared limits.  That is what
   real examples are for.

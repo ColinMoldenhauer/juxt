@@ -4,6 +4,7 @@
     python axes_dev.py OUT                      # all scenarios, all algorithms available
     python axes_dev.py OUT --scenarios single grid subplots --repeats 3
     python axes_dev.py OUT --real ~/plots_annotated   # adds your own images (see scenarios.real)
+    python axes_dev.py --image my_plot.png --show        # just look at what the algorithms find in one image
     python axes_dev.py --scenarios subplots clutter --repeats 1 --show   # browse in a window, no files
     python axes_dev.py --list
 
@@ -55,11 +56,13 @@ def paint(ax, case, algo, dets, res, fontsize=8):
     if dets is not None:
         tp_d = {j for _, j in res.tp}
         for j, d in enumerate(dets):
-            col = "c" if j in tp_d else "0.5" if j in res.ignored else "r"
+            col = "#36f" if not case.gt else "c" if j in tp_d else "0.5" if j in res.ignored else "r"
             box(d.edges(), ec=col, lw=1.4)
             ax.plot([d.l, d.r], [d.b, d.t], "o", ms=3, color=col)
     if res is None:
-        label = f"{algo}: {len(case.gt)} graphs"
+        label = f"{algo}: {len(case.gt)} graphs" if case.gt else "input (no annotation)"
+    elif not case.gt:
+        label = f"{algo}: {len(dets)} found  {res.ms:.0f}ms"
     else:
         label = (f"{algo}: tp {len(res.tp)}/{res.n_gt}  fp {len(res.fp)}  "
                  f"err {np.median(res.errs):.2f}px  {res.ms:.0f}ms" if res.tp else
@@ -128,7 +131,10 @@ def main(argv=None) -> int:
     ap.add_argument("--algos", nargs="+", metavar="NAME")
     ap.add_argument("--repeats", type=int, default=2)
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--real", type=Path, metavar="DIR", help="folder of annotated real images")
+    ap.add_argument("--real", type=Path, nargs="+", metavar="PATH",
+                    help="add your own images (files or folders, annotations optional, see scenarios.real)")
+    ap.add_argument("--image", type=Path, nargs="+", metavar="PATH",
+                    help="like --real, but only these images (no synthetic scenarios)")
     ap.add_argument("--no-synthetic", action="store_true")
     ap.add_argument("--no-refine", action="store_true", help="integer line positions, no sub-pixel refinement")
     ap.add_argument("--min-ticks", type=int, default=3)
@@ -155,9 +161,9 @@ def main(argv=None) -> int:
         print(f"skipping (package missing): {' '.join(missing)}")
         algos = [n for n in algos if n not in missing]
 
-    cases = [] if a.no_synthetic else scenarios.synthetic(a.scenarios, a.repeats, a.seed)
-    if a.real:
-        cases += scenarios.real(a.real)
+    cases = [] if a.no_synthetic or a.image else scenarios.synthetic(a.scenarios, a.repeats, a.seed)
+    if a.real or a.image:
+        cases += scenarios.real((a.real or []) + (a.image or []))
     params = detectors.Params(refine=not a.no_refine, min_ticks=a.min_ticks, neutral=a.neutral, min_frac=a.min_frac)
 
     write = a.out is not None
@@ -217,6 +223,8 @@ def main(argv=None) -> int:
         for s in scen:
             md += f"| {s} | " + " | ".join(
                 fmt(summarise(per_scen[(s, n)])[key]) if (s, n) in per_scen else "-" for n in algos) + " |\n"
+    if not overall:
+        md = "No annotated images: nothing to score, see the overlays (--show or OUT).\n"
     print("\n" + md)
     if write:
         (a.out / "summary.md").write_text(md)

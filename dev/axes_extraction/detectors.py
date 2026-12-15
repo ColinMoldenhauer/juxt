@@ -337,10 +337,17 @@ def assemble(h: list[Seg], v: list[Seg], p: Params, shape: tuple[int, int]) -> l
     cand: list[Rect] = []
     min_w = max(p.min_size, p.min_frac * shape[1])          # a graph is a sizeable part of the image
     min_h = max(p.min_size, p.min_frac * shape[0])
+    over = max(12, 0.04 * min(shape))                       # a tick at the corner makes a line overshoot it
     for V in v:
         for H in h:
             tol = p.corner_tol + max(V.thick, H.thick) / 2
-            if abs(V.pos - H.a0) > tol or abs(V.a1 - H.pos) > tol:
+            dx, dy = V.pos - H.a0, V.a1 - H.pos                     # > 0: the line runs past the corner
+            if not (-tol <= dx <= tol + over and -tol <= dy <= tol + over):
+                continue
+            # past the corner is only a tick when no other line crosses in between (else it is a grid)
+            if dx > tol and any(V.pos - dx - tol < g.pos < V.pos - tol and g.a0 <= H.pos + tol and g.a1 >= H.pos - tol for g in v):
+                continue
+            if dy > tol and any(H.pos + tol < g.pos < H.pos + dy + tol and g.a0 <= V.pos + tol and g.a1 >= V.pos - tol for g in h):
                 continue
             l, b = V.pos, H.pos
             t0, r0 = V.a0 + V.thick / 2, H.a1 - H.thick / 2
