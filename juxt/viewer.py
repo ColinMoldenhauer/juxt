@@ -53,7 +53,10 @@ from PySide6.QtWidgets import (
 from . import __version__
 from . import theme as _theme
 from .fuzzy import fuzzy_filter, prefix_filter
-from .graphs import GraphStore, apply_range, fmt_value
+from .graphs import (
+    GraphStore, apply_range, fmt_value, is_range_token, pattern_id, read_file,
+    store_from_dict, store_to_dict, write_file,
+)
 from .complete import (
     complete_path,
     complete_placeholder_name,
@@ -536,9 +539,12 @@ _COMMANDS = [
     "fit-width",
     "fullscreen",
     "graph-copy",
+    "graph-load",
     "graph-loupe",
+    "graph-persist",
     "graph-range",
     "graph-readout",
+    "graph-save",
     "graph-select",
     "graph-share",
     "graph-show",
@@ -587,7 +593,10 @@ _CMD_ARGS: dict[str, list[str]] = {
     "change-key": [],
     "crosshair": ["on", "off"],
     "dim-missing": ["on", "off"],
+    "graph-load": [],    # free text: path; empty -> file dialog
     "graph-loupe": ["on", "off"],
+    "graph-persist": ["on", "off"],
+    "graph-save": [],    # free text: path; empty -> file dialog
     "graph-readout": ["corner", "cursor"],
     "graph-range": [],   # free text: XMIN XMAX YMIN YMAX [xlog] [ylog]
     "graph-select": [],  # free text: graph name
@@ -622,13 +631,14 @@ _ARG_FORMATS: dict[str, str] = {
 # follows it ("value": one of its values, "key": a letter, "": nothing).
 _AXIS_FIRST_ARGS = {"remove-value": "value", "change-key": "key", "remove-axis": ""}
 
-_FREE_TEXT_ARGS = {"change-key", "graph-range", "graph-select", "pattern", "remove-axis",
-                   "remove-graph", "remove-value", "write"}
+_FREE_TEXT_ARGS = {"change-key", "graph-load", "graph-range", "graph-save", "graph-select",
+                   "pattern", "remove-axis", "remove-graph", "remove-value", "write"}
 
 # Commands whose argument is optional: Enter on the bare name runs it without
 # one (a toggle), while a space still moves on to the argument options.
-_BARE_ON_ENTER = {"crosshair", "graph-loupe", "graph-range", "graph-readout", "graph-select",
-                  "graph-share", "graph-show", "remove-graph"}
+_BARE_ON_ENTER = {"crosshair", "graph-load", "graph-loupe", "graph-persist", "graph-range",
+                  "graph-readout", "graph-save", "graph-select", "graph-share", "graph-show",
+                  "remove-graph"}
 
 _SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
@@ -686,6 +696,9 @@ _COMMAND_HELP: dict[str, str] = {
     "graph-range":  "set the data values of a graph  (XMIN XMAX YMIN YMAX [xlog] [ylog]; bare opens a form)",
     "graph-readout": "where the data values show: in the bottom left corner, or next to the cursor  (corner / cursor)",
     "graph-loupe":  "magnifier next to the cursor while placing a corner  (on / off)",
+    "graph-save":   "save the graphs to a YAML file  (bare opens a file dialog); they are also kept per pattern automatically",
+    "graph-load":   "replace the graphs by those of a YAML file  (bare opens a file dialog)",
+    "graph-persist": "keep the graphs per pattern in ~/.juxt/graphs between sessions  (on / off)",
     "graph-select": "select a graph by name, or the next one",
     "graph-share":  "use the same graphs for every image of the pattern  (on / off; on by default)",
     "graph-show":   "show or hide the graph outlines and the value readout  (on / off)",
@@ -894,8 +907,12 @@ def _window_title(
     return f"juxt | {lead}{path}" + (f" {pins}" if pins else "")
 
 
-_GRAPH_VERBS = {"add-graph", "graph-copy", "graph-loupe", "graph-range", "graph-readout",
-                "graph-select", "graph-share", "graph-show", "remove-graph"}
+_GRAPH_VERBS = {"add-graph", "graph-copy", "graph-load", "graph-loupe", "graph-persist",
+                "graph-range", "graph-readout", "graph-save", "graph-select", "graph-share",
+                "graph-show", "remove-graph"}
+
+# Graph commands whose first argument may name the graph they act on.
+_GRAPH_TARGET_VERBS = {"graph-range", "graph-select", "remove-graph"}
 
 _LOUPE_ZOOM = 6      # magnification of the placement loupe
 _LOUPE_PIXELS = 21   # image pixels it shows across (odd: one is the centre)
@@ -935,7 +952,7 @@ def _paint_loupe(view: QGraphicsView, painter: QPainter, pixmap: QPixmap, scene_
 
 def _paint_graphs(view: QGraphicsView, painter: QPainter, graphs, pending: list | None,
                   readout: tuple | None, hint: str | None, hover: QPoint | None,
-                  loupe: tuple | None, at_cursor: bool) -> None:
+                  loupe: tuple | None, at_cursor: bool, highlight=None) -> None:
     """Draw graph outlines, the corners placed so far, the loupe and the readout.
 
     *readout* is (graph, (x, y)) for the cursor position, or None; *hint* is a
@@ -963,6 +980,10 @@ def _paint_graphs(view: QGraphicsView, painter: QPainter, graphs, pending: list 
         for pen in (QPen(QColor(255, 255, 255, 170), 3),
                     QPen(accent if cur else QColor(0, 0, 0, 220), 1, Qt.DashLine)):
             painter.setPen(pen)
+            painter.drawRect(box)
+        if g is highlight:
+            painter.fillRect(box, QColor(accent.red(), accent.green(), accent.blue(), 60))
+            painter.setPen(QPen(accent, 3))
             painter.drawRect(box)
         o = view.mapFromScene(QPointF(*g.p0))
         painter.setPen(QPen(accent, 1))
@@ -1451,6 +1472,7 @@ class ImageView(QGraphicsView):
         grid_sharex: bool = True,
         grid_sharey: bool = True,
         crosshair: bool = False,
+        graphs_dir: str | Path | None = None,
     ):
         self._scene = QGraphicsScene()
         super().__init__(self._scene, parent)
@@ -1598,6 +1620,10 @@ class ImageView(QGraphicsView):
         self._graph_show: bool = True
         self._graph_loupe: bool = True
         self._graph_readout_mode: str = "corner"   # or "cursor"
+        # Graphs persist per pattern in graphs_dir (None: not at all).
+        self._graphs_dir = Path(graphs_dir) if graphs_dir is not None else None
+        self._graph_persist: bool = self._graphs_dir is not None
+        self._graph_load_persisted()
         self._graph_pending: list[tuple[float, float]] | None = None
         self._hover_pos: QPoint | None = None
 
@@ -2435,7 +2461,7 @@ class ImageView(QGraphicsView):
         elif verb == "fullscreen":
             self._toggle_fullscreen()
         elif verb in _GRAPH_VERBS:
-            self._graph_command(verb, args)
+            self._graph_command(verb, args, parts[1:])
         elif verb == "crosshair":
             if not args:
                 on = not self._crosshair
@@ -4395,6 +4421,7 @@ class ImageView(QGraphicsView):
             self._start_watching(silent=True)
 
         log.info("Pattern changed to %s", self.config.template)
+        self._graph_pattern_changed()
         self._flash("pattern updated")
         self._refresh()
         self.config_changed.emit()
@@ -4509,7 +4536,138 @@ class ImageView(QGraphicsView):
                     loupe = (self._item.pixmap(), pt)
         readout = None if pending is not None or not self._graph_show else self._graph_readout()
         _paint_graphs(self, painter, self._graph_set() if self._graph_show else None, pending,
-                      readout, hint, self._hover_pos, loupe, self._graph_readout_mode == "cursor")
+                      readout, hint, self._hover_pos, loupe, self._graph_readout_mode == "cursor",
+                      self._graph_cmd_target() if self._graph_show else None)
+
+    # ── graph persistence ────────────────────────────────────────────────────
+
+    def _graph_pattern(self) -> list[str]:
+        """What identifies the pattern on show: its templates, and the host."""
+        cfg = self.config
+        parts = [f"{k}={v}" for k, v in sorted(cfg.templates.items())] or [cfg.template]
+        return parts + ([f"@{cfg.remote.host}"] if cfg.remote else [])
+
+    def _graph_file(self) -> Path | None:
+        """Where this pattern's graphs are kept between sessions, if they are."""
+        if self._graphs_dir is None or not self._graph_persist:
+            return None
+        return self._graphs_dir / f"{pattern_id(self._graph_pattern())}.yaml"
+
+    def _graph_key_of(self, coord) -> tuple | None:
+        """Image position of the `{axis: value}` mapping *coord*, None if it is gone."""
+        try:
+            return tuple(self.axis_values[i].index(coord[n]) for i, n in enumerate(self.axis_names))
+        except (KeyError, ValueError, TypeError):
+            return None
+
+    def _graph_read(self, path) -> tuple[GraphStore, int]:
+        """The graphs in *path* that fit this pattern, and the sets left out.
+
+        Raises OSError or ValueError for an unreadable or malformed file.
+        """
+        return store_from_dict(read_file(path), self._graph_key_of, set(self.config.labelled))
+
+    def _graph_write(self, path) -> None:
+        write_file(path, store_to_dict(self._graphs, self.coord, " | ".join(self._graph_pattern())))
+
+    def _graph_load_persisted(self):
+        """Take up the graphs saved for the pattern on show, if there are any."""
+        f = self._graph_file()
+        if f is None or not f.exists():
+            return
+        try:
+            self._graphs = self._graph_read(f)[0]
+        except (OSError, ValueError) as e:
+            log.warning("Could not read graphs from %s: %s", f, e)
+
+    def _graph_changed(self):
+        """Repaint after the graphs changed, and keep them for the next session."""
+        f = self._graph_file()
+        if f is not None:
+            try:
+                self._graph_write(f)
+            except OSError as e:
+                log.warning("Could not save graphs to %s: %s", f, e)
+                self._flash(f"could not save graphs: {e}")
+        self.viewport().update()
+        self.state_changed.emit()
+
+    def _graph_file_command(self, verb: str, path: str):
+        from PySide6.QtWidgets import QFileDialog
+
+        if verb == "graph-persist":
+            if self._graphs_dir is None:
+                self._flash("graphs are not kept between sessions here")
+                return
+            on = not self._graph_persist
+            self._graph_persist = on
+            if on:
+                self._graph_changed()
+            self._flash(f"graph persistence {'on' if on else 'off'}"
+                        + (f"  ({self._graph_file().name})" if on else ""))
+            return
+        if verb == "graph-save":
+            if not any(True for _ in self._graphs.items()):
+                self._flash("no graphs to save")
+                return
+            if not path:
+                path, _ = QFileDialog.getSaveFileName(
+                    self, "Save graphs", "juxt-graphs.yaml", "YAML files (*.yaml *.yml)")
+                if not path:
+                    return
+            try:
+                self._graph_write(path)
+            except OSError as e:
+                self._flash(f"save failed: {e}")
+            else:
+                self._flash(f"graphs saved → {path}")
+            return
+        if not path:
+            path, _ = QFileDialog.getOpenFileName(
+                self, "Load graphs", "", "YAML files (*.yaml *.yml)")
+            if not path:
+                return
+        try:
+            store, skipped = self._graph_read(Path(path).expanduser())
+        except (OSError, ValueError) as e:
+            self._flash(f"could not load graphs: {e}")
+            return
+        n = sum(len(gs.graphs) for _, _, gs in store.items())
+        if not n:
+            self._flash("no graphs in the file fit this pattern" if skipped else "no graphs in the file")
+            return
+        self._graphs = store
+        self._flash(f"loaded {n} graph{'s' if n != 1 else ''}"
+                    + (f", {skipped} set{'s' if skipped != 1 else ''} did not fit" if skipped else ""))
+        self._graph_changed()
+
+    def _graph_pattern_changed(self):
+        """The pattern was replaced: its graphs are those saved for it."""
+        self._graphs = GraphStore(self._graphs.shared)
+        self._graph_load_persisted()
+
+    # ── graph highlight while typing a command ───────────────────────────────
+
+    def _graph_cmd_target(self):
+        """The graph the command being typed would act on, or None.
+
+        Mirrors how `_graph_command` reads its first argument: a name (or an
+        index, except for :graph-range where a number is a data value) picks a
+        graph, anything else leaves the selected one.
+        """
+        c = self._cmd
+        if c is None or c.get("phase") != "arg" or c.get("verb") not in _GRAPH_TARGET_VERBS:
+            return None
+        gs = self._graph_set()
+        if not gs:
+            return None
+        verb, toks = c["verb"], c.get("query", "").split()
+        if not toks:
+            return gs.graphs[(gs.selected + 1) % len(gs.graphs)] if verb == "graph-select" else gs.current()
+        g = gs.find(toks[0], by_index=verb != "graph-range")
+        if g is None and verb == "graph-range" and is_range_token(toks[0]):
+            g = gs.current()
+        return g
 
     def start_graph_placement(self):
         if self._grid_widget is not None:
@@ -4547,6 +4705,7 @@ class ImageView(QGraphicsView):
         else:
             where = "every image of the pattern" if self._graphs.shared else "this image"
             self._flash(f"added {g.name} for {where}; :graph-range sets its data values")
+            self._graph_changed()
         self._graph_end_placement()
 
     def _graph_place_key(self, event) -> bool:
@@ -4571,7 +4730,7 @@ class ImageView(QGraphicsView):
         self._flash(f"copied: x={fmt_value(vx)}  y={fmt_value(vy)}")
         return True
 
-    def _graph_command(self, verb: str, args: list[str]):
+    def _graph_command(self, verb: str, args: list[str], raw: list[str] | None = None):
         if verb == "add-graph":
             self.start_graph_placement()
             return
@@ -4591,8 +4750,11 @@ class ImageView(QGraphicsView):
                 self._graph_loupe = on
             else:
                 self._graph_show = on
-            self.viewport().update()
             self._flash(f"{verb} {'on' if on else 'off'}")
+            self._graph_changed()
+            return
+        if verb in ("graph-save", "graph-load", "graph-persist"):
+            self._graph_file_command(verb, " ".join(raw or []).strip())
             return
         if verb == "graph-readout":
             modes = ("corner", "cursor")
@@ -4618,7 +4780,7 @@ class ImageView(QGraphicsView):
         # An optional leading graph name; the selected graph otherwise.
         g = gs.current()
         named = bool(args) and (verb != "graph-range"
-                                or any(x.name.lower() == args[0] for x in gs.graphs))
+                                or gs.find(args[0], by_index=False) is not None)
         if named:
             g = gs.find(args[0])
             if g is None:
@@ -4648,8 +4810,7 @@ class ImageView(QGraphicsView):
             self._flash(f"{g.name}: x {fmt_value(g.x.lo)}..{fmt_value(g.x.hi)}"
                         f"{' log' if g.x.log else ''}, y {fmt_value(g.y.lo)}..{fmt_value(g.y.hi)}"
                         f"{' log' if g.y.log else ''}")
-        self.viewport().update()
-        self.state_changed.emit()
+        self._graph_changed()
 
     def reset_zoom(self):
         if self._grid_widget is not None:
@@ -4719,6 +4880,8 @@ class ImageView(QGraphicsView):
         if self._cmd is not None:
             if not self._cmd_handle_key(event):
                 super().keyPressEvent(event)
+            if self._graph_active():
+                self.viewport().update()    # the target graph's highlight follows the prompt
             return
 
         # Semi-global shortcuts — work in normal mode and selection mode
@@ -5551,6 +5714,7 @@ class MainWindow(QMainWindow):
         show_status_bar: bool = True,
         show_keys: bool = False,
         theme: str = "auto",
+        graphs_dir: str | Path | None = None,
     ):
         super().__init__()
         # The theme asked for this session (:theme changes it), and the one
@@ -5587,6 +5751,7 @@ class MainWindow(QMainWindow):
             grid_layout=grid_layout,
             grid_sharex=grid_sharex,
             grid_sharey=grid_sharey,
+            graphs_dir=graphs_dir,
         )
         self._stack = QStackedWidget()
         self._stack.addWidget(self.view)

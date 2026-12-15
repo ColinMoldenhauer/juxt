@@ -90,6 +90,8 @@ Triggered by `:`. Type a command and press Enter to execute; Escape or Backspace
 | `:graph-share [on\|off]` | One set of graphs for the whole pattern (default) or one per image |
 | `:graph-show [on\|off]` / `:graph-copy` | Show or hide outlines and readout; copy the values under the cursor (also middle-click) |
 | `:graph-readout [corner\|cursor]` / `:graph-loupe [on\|off]` | Where the values show (bottom left corner, or at the cursor); magnifier while placing a corner |
+| `:graph-save [PATH]` / `:graph-load [PATH]` | Write the graphs to a YAML file, or replace them by those of one (bare: file dialog) |
+| `:graph-persist [on\|off]` | Keep the graphs per pattern in `~/.juxt/graphs` between sessions (default on) |
 | `:fullscreen` | Toggle fullscreen |
 | `:mode tap\|seek\|pin` | Switch navigation mode |
 | `:switch-last` | Toggle between current and previous position (same as Spacebar) |

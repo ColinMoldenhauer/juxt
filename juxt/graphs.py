@@ -7,8 +7,11 @@ data coordinates.  Nothing here depends on Qt; positions are image pixels.
 """
 from __future__ import annotations
 
+import hashlib
 import math
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
+from pathlib import Path
 
 
 @dataclass
@@ -82,6 +85,36 @@ class Graph:
     def calibrated(self) -> bool:
         return self.x != GraphAxis() or self.y != GraphAxis()
 
+    def to_dict(self) -> dict:
+        return {"name": self.name, "p0": list(self.p0), "p1": list(self.p1),
+                "x": _axis_to_dict(self.x), "y": _axis_to_dict(self.y)}
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Graph":
+        """Rebuild a graph; any malformed or invalid field is a ValueError."""
+        try:
+            g = cls(str(d["name"]), _point(d["p0"]), _point(d["p1"]),
+                    _axis_from_dict(d.get("x")), _axis_from_dict(d.get("y")))
+        except (KeyError, TypeError) as e:
+            raise ValueError(f"malformed graph: {e!r}") from None
+        g.x.validate()
+        g.y.validate()
+        return g
+
+
+def _axis_to_dict(a: GraphAxis) -> dict:
+    return {"lo": a.lo, "hi": a.hi, "log": a.log}
+
+
+def _axis_from_dict(d: dict | None) -> GraphAxis:
+    d = d or {}
+    return GraphAxis(float(d.get("lo", 0.0)), float(d.get("hi", 1.0)), bool(d.get("log", False)))
+
+
+def _point(v) -> tuple[float, float]:
+    x, y = v
+    return float(x), float(y)
+
 
 class GraphSet:
     """The graphs of one image (or of one pattern), and which one is selected."""
@@ -106,12 +139,13 @@ class GraphSet:
         self.selected = len(self.graphs) - 1
         return g
 
-    def find(self, name: str) -> Graph | None:
-        """The graph called *name* (case-blind), or the one at 1-based index."""
+    def find(self, name: str, by_index: bool = True) -> Graph | None:
+        """The graph called *name* (case-blind), or with *by_index* the one at
+        that 1-based index."""
         for g in self.graphs:
             if g.name.lower() == name.lower():
                 return g
-        if name.isdigit() and 1 <= int(name) <= len(self.graphs):
+        if by_index and name.isdigit() and 1 <= int(name) <= len(self.graphs):
             return self.graphs[int(name) - 1]
         return None
 
@@ -189,6 +223,90 @@ class GraphStore:
     def clear(self) -> None:
         self._sets.clear()
 
+    def items(self):
+        """(label, image key or None when shared, set) for every non-empty set."""
+        for sc, gs in self._sets.items():
+            if gs:
+                yield (sc, None, gs) if self.shared else (sc[0], sc[1], gs)
+
+    def put(self, label: str, key: tuple, gs: GraphSet) -> None:
+        self._sets[self.scope(label, key)] = gs
+
+
+# ── Persistence ──────────────────────────────────────────────────────────────
+
+_VERSION = 1
+
+
+def pattern_id(parts: list[str]) -> str:
+    """Short stable name for a pattern (its templates and host), for a file name."""
+    return hashlib.sha1("\n".join(parts).encode()).hexdigest()[:16]
+
+
+def store_to_dict(store: GraphStore, coord_of: Callable[[tuple], dict], pattern: str = "") -> dict:
+    """The store as plain data; images are named by axis values, not indices."""
+    sets = []
+    for label, key, gs in store.items():
+        d = {"label": label}
+        if key is not None:
+            d["coord"] = dict(coord_of(key))
+        d["selected"] = gs.selected
+        d["graphs"] = [g.to_dict() for g in gs.graphs]
+        sets.append(d)
+    return {"version": _VERSION, "pattern": pattern, "shared": store.shared, "sets": sets}
+
+
+def store_from_dict(data: dict, key_of: Callable[[dict], tuple | None],
+                    labels: Collection[str] | None = None) -> tuple[GraphStore, int]:
+    """Rebuild a store; returns it and how many sets were skipped.
+
+    A set is skipped when its template label is not in *labels* or *key_of*
+    finds no image for its coordinates (the axes have changed since).  A
+    malformed file is a ValueError.
+    """
+    if not isinstance(data, dict) or data.get("version") != _VERSION:
+        raise ValueError("not a juxt graphs file")
+    store = GraphStore(bool(data.get("shared", True)))
+    skipped = 0
+    for d in data.get("sets") or []:
+        try:
+            label = str(d.get("label", ""))
+            graphs = [Graph.from_dict(g) for g in d["graphs"]]
+            selected = int(d.get("selected", 0))
+            coord = d.get("coord")
+        except (KeyError, TypeError, AttributeError) as e:
+            raise ValueError(f"malformed set: {e!r}") from None
+        key = key_of(coord) if not store.shared else ()
+        if (labels is not None and label not in labels) or key is None or not graphs:
+            skipped += 1
+            continue
+        gs = GraphSet()
+        gs.graphs = graphs
+        gs.selected = max(0, min(selected, len(graphs) - 1))
+        store.put(label, key, gs)
+    return store, skipped
+
+
+def write_file(path: str | Path, data: dict) -> None:
+    import yaml
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        yaml.safe_dump(data, f, sort_keys=False, default_flow_style=None)
+    tmp.replace(path)
+
+
+def read_file(path: str | Path) -> dict:
+    import yaml
+
+    with open(path, encoding="utf-8") as f:
+        try:
+            return yaml.safe_load(f)
+        except yaml.YAMLError as e:
+            raise ValueError(f"not valid YAML: {e}") from None
+
 
 # ── Values ───────────────────────────────────────────────────────────────────
 
@@ -197,6 +315,20 @@ def fmt_value(v: float) -> str:
     if v == 0:
         return "0"
     return f"{v:.4g}"
+
+
+RANGE_FLAGS = ("xlog", "ylog", "log", "lin", "linear")
+
+
+def is_range_token(t: str) -> bool:
+    """Is *t* a number or flag of `apply_range` (as opposed to a graph name)?"""
+    if t.lower() in RANGE_FLAGS:
+        return True
+    try:
+        float(t)
+    except ValueError:
+        return False
+    return True
 
 
 def apply_range(g: Graph, tokens: list[str]) -> None:

@@ -4099,3 +4099,178 @@ class TestGraphReadout:
         dlg._logs[0].setChecked(True)
         apply_range(g, dlg.tokens())
         assert (g.x.lo, g.x.hi, g.x.log, g.y.lo, g.y.hi, g.y.log) == (1, 1000, True, -5, 5, False)
+
+
+class TestGraphTargetHighlight:
+    """The graph a typed :graph-range / :graph-select / :remove-graph would act on."""
+
+    def _two(self, v):
+        v._graph_set(create=True).add((10, 90), (40, 60))
+        v._graph_set().add((50, 50), (90, 10))       # G2, selected
+        return v._graph_set()
+
+    def _typing(self, v, verb, query):
+        v._cmd = {"phase": "arg", "verb": verb, "query": query, "cursor": 0}
+
+    def test_no_prompt_no_target(self, image_view):
+        self._two(image_view)
+        assert image_view._graph_cmd_target() is None
+
+    def test_bare_prompt_targets_the_selected_graph_and_select_the_next(self, image_view):
+        v = image_view
+        gs = self._two(v)
+        self._typing(v, "graph-range", "")
+        assert v._graph_cmd_target() is gs.graphs[1]
+        self._typing(v, "remove-graph", "")
+        assert v._graph_cmd_target() is gs.graphs[1]
+        self._typing(v, "graph-select", "")
+        assert v._graph_cmd_target() is gs.graphs[0]        # wraps to the next
+
+    def test_a_typed_name_is_the_target_as_soon_as_it_is_complete(self, image_view):
+        v = image_view
+        gs = self._two(v)
+        for q in ("G1", "g1", "G1 ", "G1 0 10"):
+            self._typing(v, "graph-range", q)
+            assert v._graph_cmd_target() is gs.graphs[0], q
+        self._typing(v, "graph-range", "G")
+        assert v._graph_cmd_target() is None                 # half a name: nothing yet
+        self._typing(v, "graph-range", "G9")
+        assert v._graph_cmd_target() is None                 # no such graph
+
+    def test_numbers_are_data_values_for_range_but_indices_for_the_others(self, image_view):
+        v = image_view
+        gs = self._two(v)
+        self._typing(v, "graph-range", "1 2 3 4")
+        assert v._graph_cmd_target() is gs.graphs[1]          # the selected graph
+        self._typing(v, "graph-range", "xlog")
+        assert v._graph_cmd_target() is gs.graphs[1]
+        self._typing(v, "remove-graph", "1")
+        assert v._graph_cmd_target() is gs.graphs[0]
+
+    def test_other_commands_have_no_target(self, image_view):
+        v = image_view
+        self._two(v)
+        self._typing(v, "crosshair", "")
+        assert v._graph_cmd_target() is None
+
+    def test_typing_repaints_and_the_highlight_renders(self, image_view, qtbot):
+        v = image_view
+        self._two(v)
+        qtbot.keyClicks(v, ":graph-range g1 ")
+        assert v._cmd["verb"] == "graph-range" and v._graph_cmd_target() is v._graph_set().graphs[0]
+        assert not v.grab().isNull()
+        qtbot.keyClick(v, Qt.Key_Escape)
+        assert v._cmd is None and v._graph_cmd_target() is None
+
+
+class TestGraphPersistence:
+    @pytest.fixture
+    def make(self, viewer_config, mini_pixmaps, qtbot, tmp_path):
+        from juxt.viewer import ImageView
+
+        def _make(config=None, **kw):
+            v = ImageView(config or viewer_config, mini_pixmaps, graphs_dir=tmp_path / "g",
+                          watch=False, **kw)
+            qtbot.addWidget(v)
+            v.resize(800, 600)
+            v.show()
+            return v
+        return _make
+
+    def _graph(self, v):
+        v._graph_set(create=True).add((10, 90), (90, 10))
+        v._cmd_execute("graph-range 0 100 1e-3 10 ylog")
+
+    def test_graphs_come_back_in_a_new_session_of_the_same_pattern(self, make):
+        a = make()
+        self._graph(a)
+        b = make()
+        g = b._graph_set().current()
+        assert g.p0 == (10, 90) and g.x.hi == 100 and g.y.log and g.y.lo == 1e-3
+
+    def test_another_pattern_starts_empty(self, make, viewer_config):
+        import dataclasses
+        self._graph(make())
+        other = dataclasses.replace(viewer_config, template="other/{sensor}_{date}.png")
+        assert not make(other)._graph_set()
+
+    def test_every_change_is_saved(self, make, tmp_path):
+        v = make()
+        assert not (tmp_path / "g").exists()                 # nothing to keep yet
+        self._graph(v)
+        v._cmd_execute("graph-select")
+        v._cmd_execute("remove-graph")
+        assert not make()._graph_set()
+
+    def test_persist_off_writes_and_reads_nothing(self, make, tmp_path):
+        v = make()
+        self._graph(v)
+        v._cmd_execute("graph-persist off")
+        v._cmd_execute("remove-graph")
+        assert make()._graph_set().current() is not None      # the file still has the old state
+        v._cmd_execute("graph-persist on")                    # switching on writes the current state
+        assert not make()._graph_set()
+
+    def test_unshared_graphs_come_back_on_their_own_image(self, make):
+        v = make()
+        v._cmd_execute("graph-share off")
+        self._graph(v)
+        b = make()
+        assert b._graph_set().current() is not None
+        b.pos = [1, 1]
+        b._refresh()
+        assert not b._graph_set()
+
+    def test_no_graphs_dir_means_no_files(self, image_view, tmp_path):
+        self._graph(image_view)
+        image_view._cmd_execute("graph-persist")
+        assert "not kept" in image_view._flash_msg
+
+    def test_a_corrupt_file_is_ignored(self, make, tmp_path):
+        self._graph(make())
+        for f in (tmp_path / "g").iterdir():
+            f.write_text("version: 1\nsets: [oops")
+        assert not make()._graph_set()
+
+    def test_save_and_load_a_file_keep_the_case_of_the_path(self, make, tmp_path):
+        v = make()
+        self._graph(v)
+        path = tmp_path / "MixedCase" / "My.Graphs.yaml"
+        path.parent.mkdir()
+        v._cmd_execute(f"graph-save {path}")
+        assert path.exists() and "saved" in v._flash_msg
+        w = make()
+        w._cmd_execute("remove-graph")
+        assert not w._graph_set()
+        w._cmd_execute(f"graph-load {path}")
+        assert w._graph_set().current().y.log and "loaded 1 graph" in w._flash_msg
+
+    def test_a_bad_file_keeps_the_current_graphs(self, make, tmp_path):
+        v = make()
+        self._graph(v)
+        path = tmp_path / "bad.yaml"
+        path.write_text("nonsense: 1")
+        v._cmd_execute(f"graph-load {path}")
+        assert "could not load" in v._flash_msg and v._graph_set().current() is not None
+
+    def test_a_file_whose_images_are_gone_loads_nothing(self, make, tmp_path):
+        v = make()
+        v._cmd_execute("graph-share off")
+        self._graph(v)
+        path = tmp_path / "g.yaml"
+        v._cmd_execute(f"graph-save {path}")
+        text = path.read_text().replace("sensor: A", "sensor: gone")
+        path.write_text(text)
+        v._cmd_execute(f"graph-load {path}")
+        assert "fit this pattern" in v._flash_msg and v._graph_set().current() is not None
+
+    def test_save_with_no_graphs_says_so(self, make, tmp_path):
+        v = make()
+        v._cmd_execute(f"graph-save {tmp_path / 'x.yaml'}")
+        assert "no graphs" in v._flash_msg and not (tmp_path / "x.yaml").exists()
+
+    def test_commands_are_registered(self):
+        from juxt.viewer import _CMD_ARGS, _COMMAND_HELP, _COMMANDS, _FREE_TEXT_ARGS
+        for verb in ("graph-save", "graph-load", "graph-persist"):
+            assert verb in _COMMANDS and verb in _COMMAND_HELP and verb in _CMD_ARGS
+        assert {"graph-save", "graph-load"} <= _FREE_TEXT_ARGS

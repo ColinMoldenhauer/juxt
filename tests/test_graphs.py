@@ -129,3 +129,95 @@ def test_fmt_value():
     assert fmt_value(0) == "0" and fmt_value(1234.5678) == "1235"
     assert fmt_value(1 / 3) == "0.3333" and fmt_value(1.5e-6) == "1.5e-06"
     assert not math.isnan(float(fmt_value(2.0)))
+
+
+# ---------------------------------------------------------------------------
+# Persistence
+# ---------------------------------------------------------------------------
+
+from juxt.graphs import (is_range_token, pattern_id, read_file, store_from_dict,
+                         store_to_dict, write_file)
+
+
+def _store(shared=True):
+    st = GraphStore(shared)
+    gs = st.get("L1", (0, 1), create=True)
+    g = gs.add((10, 90), (90, 10))
+    g.x, g.y = GraphAxis(0, 100), GraphAxis(1e-3, 10, True)
+    gs.add((20, 80), (40, 60))
+    gs.selected = 0
+    return st
+
+
+def _coord(key):
+    return {"a": str(key[0]), "b": str(key[1])}
+
+
+def _key(coord):
+    try:
+        return (int(coord["a"]), int(coord["b"]))
+    except (KeyError, TypeError):
+        return None
+
+
+class TestPersistence:
+    def test_shared_round_trip_keeps_calibration_selection_and_order(self):
+        data = store_to_dict(_store(), _coord, "pat")
+        st, skipped = store_from_dict(data, _key, {"L1"})
+        gs = st.get("L1", (9, 9))
+        assert skipped == 0 and st.shared
+        assert [g.name for g in gs.graphs] == ["G1", "G2"] and gs.selected == 0
+        assert gs.graphs[0].y == GraphAxis(1e-3, 10, True) and gs.graphs[0].p1 == (90, 10)
+
+    def test_unshared_sets_are_named_by_axis_values_not_indices(self):
+        st = _store(shared=False)
+        data = store_to_dict(st, _coord)
+        assert data["shared"] is False and data["sets"][0]["coord"] == {"a": "0", "b": "1"}
+        back, _ = store_from_dict(data, _key, {"L1"})
+        assert back.get("L1", (0, 1)) and back.get("L1", (0, 0)) is None
+
+    def test_sets_that_no_longer_fit_are_counted_not_loaded(self):
+        data = store_to_dict(_store(shared=False), _coord)
+        st, skipped = store_from_dict(data, lambda c: None, {"L1"})        # image is gone
+        assert skipped == 1 and not list(st.items())
+        st, skipped = store_from_dict(data, _key, {"other"})               # template is gone
+        assert skipped == 1 and not list(st.items())
+
+    @pytest.mark.parametrize("data", [None, [], {"version": 99, "sets": []},
+                                      {"version": 1, "sets": [{"label": "", "graphs": [{"name": "G"}]}]},
+                                      {"version": 1, "sets": [{"label": "", "graphs": [
+                                          {"name": "G", "p0": [0, 0], "p1": [0, 5]}]}]},
+                                      {"version": 1, "sets": [{"label": "", "graphs": [
+                                          {"name": "G", "p0": [0, 0], "p1": [1, 5],
+                                           "x": {"lo": -1, "hi": 5, "log": True}}]}]}])
+    def test_malformed_files_are_a_value_error(self, data):
+        with pytest.raises(ValueError):
+            store_from_dict(data, _key, None)
+
+    def test_file_round_trip_and_no_leftover_temp_file(self, tmp_path):
+        path = tmp_path / "deep" / "g.yaml"
+        write_file(path, store_to_dict(_store(), _coord, "pat"))
+        assert [p.name for p in path.parent.iterdir()] == ["g.yaml"]
+        st, _ = store_from_dict(read_file(path), _key, {"L1"})
+        assert st.get("L1", (0, 0)).graphs[0].x == GraphAxis(0, 100)
+
+    def test_invalid_yaml_is_a_value_error(self, tmp_path):
+        (tmp_path / "bad.yaml").write_text("a: [unclosed")
+        with pytest.raises(ValueError):
+            read_file(tmp_path / "bad.yaml")
+
+    def test_pattern_id_is_stable_and_tells_patterns_apart(self):
+        assert pattern_id(["a/{x}.png"]) == pattern_id(["a/{x}.png"])
+        assert pattern_id(["a/{x}.png"]) != pattern_id(["a/{x}.png", "@host"])
+
+
+def test_find_by_index_can_be_switched_off():
+    s = GraphSet()
+    a = s.add((0, 0), (1, 1))
+    assert s.find("1") is a and s.find("1", by_index=False) is None and s.find("G1", by_index=False) is a
+
+
+@pytest.mark.parametrize("tok,expected", [("1e-3", True), ("-5", True), ("xlog", True), ("LOG", True),
+                                          ("lin", True), ("G1", False), ("g", False)])
+def test_is_range_token(tok, expected):
+    assert is_range_token(tok) is expected
