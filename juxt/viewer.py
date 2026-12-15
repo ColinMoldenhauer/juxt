@@ -604,7 +604,7 @@ _CMD_ARGS: dict[str, list[str]] = {
     "graph-clear": ["all"],
     "graph-labels": ["on", "off"],
     "graph-load": [],    # free text: path; empty -> file dialog
-    "graph-autorange": ["all", "numeric", "time"],  # or a graph name
+    "graph-autorange": ["numeric", "time"],  # or a graph name
     "graph-detect": ["no-ocr"],
     "graph-loupe": ["on", "off"],
     "graph-outline": ["on", "off"],
@@ -705,7 +705,7 @@ _COMMAND_HELP: dict[str, str] = {
     "reveal":       "show the current image file in the system file manager",
     "crosshair":    "toggle a crosshair through the cursor, across every grid pane  (on / off to set)",
     "graph-add":    "mark a plot area by two clicks, (0,0) then (1,1) corner, to read data values off it",
-    "graph-autorange": "read the data range of a graph from the numbers and dates at its ticks  ([G1|all] [numeric|time]; needs tesseract on PATH)",
+    "graph-autorange": "read the data range of a graph from the numbers and dates at its ticks  (every graph, or [G1]; [numeric|time]; needs tesseract on PATH)",
     "graph-clear":  "remove the graphs of this image (or pattern); `all` removes those of every image",
     "graph-outline": "outline the graphs in the figure  (on / off; off by default)",
     "graph-labels": "name the outlined graphs  (on / off; off by default)",
@@ -4768,7 +4768,8 @@ class ImageView(QGraphicsView):
 
         Mirrors how `_graph_command` reads its first argument: a name (or an
         index, except for :graph-range where a number is a data value) picks a
-        graph, anything else leaves the selected one.
+        graph, anything else leaves the selected one.  :graph-autorange reads
+        every graph unless one is named.
         """
         c = self._cmd
         if c is None or c.get("phase") != "arg" or c.get("verb") not in _GRAPH_TARGET_VERBS:
@@ -4777,6 +4778,8 @@ class ImageView(QGraphicsView):
         if not gs:
             return None
         verb, toks = c["verb"], c.get("query", "").split()
+        if verb == "graph-autorange" and (not toks or toks[0].lower() in ("all", "numeric", "time")):
+            return None                                     # acts on every graph, not on one
         if not toks:
             return gs.graphs[(gs.selected + 1) % len(gs.graphs)] if verb == "graph-select" else gs.current()
         g = gs.find(toks[0], by_index=verb != "graph-range")
@@ -5041,17 +5044,17 @@ class ImageView(QGraphicsView):
         self._graph_changed()
 
     def _graph_autorange_command(self, gs, args: list[str]):
-        """`:graph-autorange [G1|all] [numeric|time]`."""
-        kind, graphs = "auto", [gs.current()]
+        """`:graph-autorange [G1] [numeric|time]`: every graph, or the one named."""
+        kind, graphs = "auto", list(gs.graphs)
         for a in args:
             if a.lower() in ("numeric", "time"):
                 kind = a.lower()
-            elif a.lower() == "all":
+            elif a.lower() == "all":                        # the default, still accepted
                 graphs = list(gs.graphs)
             else:
                 g = gs.find(a)
                 if g is None:
-                    self._flash(f"unknown graph: {a!r}  ({', '.join(x.name for x in gs.graphs)}, all)")
+                    self._flash(f"unknown graph: {a!r}  ({', '.join(x.name for x in gs.graphs)})")
                     return
                 graphs = [g]
         self._graph_autorange(graphs, kind)

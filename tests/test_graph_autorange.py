@@ -219,6 +219,15 @@ class TestWithoutTesseract:
         view._cmd_execute("graph-autorange all")
         assert "tesseract not found" in view._flash_msg
 
+    def test_what_the_typed_command_acts_on(self, view):
+        """Bare, `all` and a kind act on every graph (no single graph is highlighted); a name picks one."""
+        view._graph_set().add((20.5, 30.5), (60.5, 10.5))
+        for query, want in (("", None), ("all", None), ("time", None), ("G1", "G1"), ("2", "G2")):
+            view._cmd = {"phase": "arg", "verb": "graph-autorange", "query": query}
+            got = view._graph_cmd_target()
+            assert (got.name if got else None) == want, query
+        view._cmd = None
+
     def test_an_unknown_graph_is_named(self, view):
         view._cmd_execute("graph-autorange G9")
         assert "unknown graph" in view._flash_msg and "G1" in view._flash_msg
@@ -406,12 +415,13 @@ def two_plots():
 
 @pytest.mark.usefixtures("real_tesseract")
 class TestAllGraphs:
-    def test_all_reads_every_graph(self, make_view):
+    @pytest.mark.parametrize("command", ["graph-autorange", "graph-autorange all"])
+    def test_every_graph_is_read_by_default(self, make_view, command):
         pm, upper, lower = two_plots()
         v = make_view(pm, upper)
         gs = v._graph_set()
         gs.add((lower[0] + 0.5, lower[3] + 0.5), (lower[2] + 0.5, lower[1] + 0.5))
-        v._cmd_execute("graph-autorange all")
+        v._cmd_execute(command)
         for g, want in ((gs.find("G1"), ((0, 10, False), (100, 300, False))),
                         (gs.find("G2"), ((0, 20, False), (1, 1000, True)))):
             for axis, (lo, hi, log) in zip((g.x, g.y), want):
@@ -421,13 +431,23 @@ class TestAllGraphs:
                 assert f(axis.lo) == pytest.approx(f(lo), abs=0.02 * span) and f(axis.hi) == pytest.approx(f(hi), abs=0.02 * span)
         assert "G1:" in v._flash_msg and "G2:" in v._flash_msg
 
-    def test_without_all_only_the_selected_graph_is_read(self, make_view):
+    def test_a_name_reads_only_that_graph(self, make_view):
         pm, upper, lower = two_plots()
         v = make_view(pm, upper)
         gs = v._graph_set()
         gs.add((lower[0] + 0.5, lower[3] + 0.5), (lower[2] + 0.5, lower[1] + 0.5))     # G2 is selected
-        v._cmd_execute("graph-autorange")
-        assert gs.find("G2").calibrated and not gs.find("G1").calibrated
+        v._cmd_execute("graph-autorange G1")
+        assert gs.find("G1").calibrated and not gs.find("G2").calibrated
+        v._cmd_execute("graph-autorange 2")                                            # an index works too
+        assert gs.find("G2").calibrated
+
+    def test_a_kind_alone_still_reads_every_graph(self, make_view):
+        pm, upper, lower = two_plots()
+        v = make_view(pm, upper)
+        gs = v._graph_set()
+        gs.add((lower[0] + 0.5, lower[3] + 0.5), (lower[2] + 0.5, lower[1] + 0.5))
+        v._cmd_execute("graph-autorange numeric")
+        assert all(g.calibrated for g in gs.graphs)
 
     def test_a_kind_and_a_graph_together(self, make_view):
         pm, upper, lower = two_plots()
