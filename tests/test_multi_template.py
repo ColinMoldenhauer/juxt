@@ -86,6 +86,16 @@ class TestLabelTemplates:
         labels = label_templates(["a/{x}/p.png", "a/{y}/p.png", "b/p.png"])
         assert len(set(labels)) == 3
 
+    def test_a_shared_extension_does_not_leak_into_the_labels(self):
+        assert label_templates([
+            "out/snapshot/{date}/{band}_{h}.png",
+            "out/median/{band}_{h}.png",
+            "out/points/map.png",
+        ]) == ["snapshot", "median", "points/map"]
+
+    def test_differing_extensions_stay_in_the_labels(self):
+        assert label_templates(["out/a/{x}.png", "out/a/{x}.jpg"]) == ["png", "jpg"]
+
     def test_a_single_template_is_labelled_by_its_file(self):
         assert label_templates(["out/snapshot/{band}.png"]) == ["{band}"]
 
