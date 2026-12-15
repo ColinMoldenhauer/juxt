@@ -247,7 +247,7 @@ Press `:` to open command mode. The status bar shows your input and a [fuzzy-fil
 
 ### :pattern — changing the source at runtime
 
-A command that takes an argument is entered in two steps: type its name and press `Enter`, or type a **space** right after the name to go straight to the argument (`:grid-layout 2x3`, `:gridl 2x3`, `:mode pin`). While the argument is empty the status bar shows the expected format, e.g. `NxM` for `:grid-layout`. Commands without arguments ignore the space.
+A command that takes an argument is entered in two steps: type its name and press `Enter`, or type a **space** right after the name to go straight to the argument (`:grid-layout 2x3`, `:gridl 2x3`, `:mode pin`). While the argument is empty the status bar shows the expected format, e.g. `NxM` for `:grid-layout`. A list of candidates longer than the status bar scrolls with the cursor, and `…` marks the ones left out on either side. Commands without arguments ignore the space.
 
 `:pattern` accepts the same forms as the CLI `PATH` argument: a local template with `{placeholders}`, a local directory, a YAML config file, or a remote SSH path. The argument is pre-filled with the current template so you can edit it in place. A leading `~` is expanded to your home directory, here as well as in the `PATH` argument and in YAML configs. A progress dialog blocks the window while images are loaded or downloaded.
 
