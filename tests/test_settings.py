@@ -237,6 +237,29 @@ class TestSidebarCopy:
     def test_invalid_pattern_subset_falls_back_to_smart(self, tmp_path):
         assert self._load(tmp_path, "pattern:\n  subset: maybe\n").pattern_subset == "smart"
 
+    def test_completion_order_defaults_to_grouped(self, tmp_path):
+        assert self._load(tmp_path, "seek:\n  greedy: true\n").completion_order == "grouped"
+
+    @pytest.mark.parametrize("order", ["grouped", "alphabetical", "Alphabetical"])
+    def test_completion_orders(self, tmp_path, order):
+        s = self._load(tmp_path, f"completion:\n  order: {order}\n")
+        assert s.completion_order == order.lower()
+
+    def test_invalid_completion_order_falls_back_to_grouped(self, tmp_path, caplog):
+        with caplog.at_level("WARNING"):
+            s = self._load(tmp_path, "completion:\n  order: shuffled\n")
+        assert s.completion_order == "grouped" and "completion.order" in caplog.text
+
+    def test_completion_section_is_in_the_template_and_added_to_old_files(self, tmp_path):
+        from juxt.settings import _SECTION_TEMPLATES, _TEMPLATE, load_settings
+
+        assert "completion:\n  order: grouped" in _TEMPLATE
+        assert "completion:\n  order: grouped" in _SECTION_TEMPLATES["completion"]
+        old = tmp_path / "settings.yaml"
+        old.write_text("seek:\n  greedy: true\n", encoding="utf-8")
+        load_settings(old)                       # appends the sections it lacks
+        assert "completion:\n  order: grouped" in old.read_text(encoding="utf-8")
+
     def test_sidebar_opens_by_default(self, tmp_path):
         assert self._load(tmp_path, "seek:\n  greedy: true\n").sidebar_open is True
 

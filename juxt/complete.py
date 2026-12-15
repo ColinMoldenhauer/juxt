@@ -149,6 +149,30 @@ def reset_placeholder_shapes() -> None:
     _shape_cache = None
 
 
+_order_cache: str | None = None
+
+
+def completion_order() -> str:
+    """`completion.order` of ~/.juxt/settings.yaml: "grouped" or "alphabetical"."""
+    global _order_cache
+    if _order_cache is None:
+        order = "grouped"
+        try:
+            from .settings import SETTINGS_PATH, load_settings
+            order = load_settings(SETTINGS_PATH, write=False).completion_order
+        except Exception:
+            pass  # a broken settings file must not break completion
+        _order_cache = order
+    return _order_cache
+
+
+def reset_completion_settings() -> None:
+    """Drop everything cached from the settings (shapes and order)."""
+    global _order_cache
+    reset_placeholder_shapes()
+    _order_cache = None
+
+
 def shape_for(name: str, shapes: dict[str, str] | None = None) -> str | None:
     """The value shape for a placeholder name, or None when it is unknown."""
     if shapes is None:
@@ -537,6 +561,26 @@ CLI_OPTION_GROUPS: dict[str, list[str]] = {
 CLI_OPTIONS = [opt for group in CLI_OPTION_GROUPS.values() for opt in group]
 
 
+def _alphabetical_key(option: str) -> tuple[str, str]:
+    """Sort key like a locale-aware `sort`: dashes and case do not count."""
+    return re.sub(r"[^a-z0-9]", "", option.lower()), option
+
+
+def option_candidates(cur: str, pins: list[str]) -> list[str]:
+    """What `--<Tab>` offers for the word *cur*, given the template's *pins*.
+
+    "grouped" (the default): the pins, then the options by group, see
+    `offered_options`.  "alphabetical": every pin and option that starts with
+    *cur*, in one alphabetical list.
+    """
+    if completion_order() == "alphabetical":
+        return sorted((o for o in pins + CLI_OPTIONS if o.startswith(cur)), key=_alphabetical_key)
+    if cur == "-":
+        return offered_options(cur)
+    # Pins first: with a template on the line they are what is wanted most.
+    return [o for o in pins if o.startswith(cur)] + offered_options(cur)
+
+
 def offered_options(cur: str) -> list[str]:
     """The options worth listing for the word *cur*, in group order.
 
@@ -853,10 +897,7 @@ def cli_complete(cur: str, prev: str = "", words: list[str] | None = None) -> li
                     if (pin := _pin_group(flag, vals, names))}
             pins = [f"--{n}" for n in names
                     if not is_reserved_axis_name(n) and f"--{n}" not in used]
-            if cur == "-":
-                return offered_options(cur)
-            # Pins first: with a template on the line they are what is wanted most.
-            return [o for o in pins if o.startswith(cur)] + offered_options(cur)
+            return option_candidates(cur, pins)
 
     # An option placed before PATH is not in `groups`, but may be the previous word.
     if prev in _OPAQUE_VALUE_OPTIONS and not (groups and groups[-1][0] == prev):

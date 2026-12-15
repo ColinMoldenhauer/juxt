@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+import juxt.complete as _complete
 from juxt.complete import (CLI_OPTION_GROUPS, CLI_OPTIONS, PIN_OPTION, bash_script,
                            cli_complete, main)
 
@@ -82,6 +83,69 @@ class TestCliComplete:
             if isinstance(arg, ast.Constant) and str(arg.value).startswith("-")
         }
         assert declared | {PIN_OPTION} == set(CLI_OPTIONS)
+
+
+@pytest.fixture(autouse=True)
+def _grouped_order(monkeypatch):
+    """The option order comes from the user's settings; these tests assume the default."""
+    monkeypatch.setattr(_complete, "_order_cache", "grouped")
+
+
+class TestAlphabeticalOrder:
+    """`completion.order: alphabetical` gives the single sorted list back."""
+
+    T = "plots/{sensor}/{band}.png"
+
+    @pytest.fixture(autouse=True)
+    def _alphabetical(self, monkeypatch):
+        monkeypatch.setattr(_complete, "_order_cache", "alphabetical")
+
+    def test_everything_is_one_sorted_list_pins_included(self):
+        got = cli_complete("--", words=[self.T])
+        assert got[:4] == ["--auto", "--axis-h", "--axis-v", "--band"]
+        assert "--sensor" in got[4:] and set(got) == set(CLI_OPTIONS) - {
+            o for o in CLI_OPTIONS if not o.startswith("--")} | {"--sensor", "--band"}
+
+    def test_negations_and_short_options_are_all_offered(self):
+        got = cli_complete("-", words=[self.T])
+        assert {"--no-info", "--no-watch", "-s", "-a", "--sensor"} <= set(got)
+
+    def test_dashes_and_case_do_not_count_in_the_order(self):
+        got = cli_complete("--cache", words=[self.T])
+        assert got == ["--cached", "--cache-dir"]       # as `sort` in a UTF-8 locale
+
+    def test_a_prefix_narrows_like_before(self):
+        assert cli_complete("--gr", words=[self.T]) == ["--grid", "--grid-layout", "--grid-values"]
+
+
+class TestOrderSetting:
+    def test_the_helper_reads_completion_order_from_settings(self, tmp_path, monkeypatch):
+        f = tmp_path / "settings.yaml"
+        monkeypatch.setattr("juxt.settings.SETTINGS_PATH", f)
+        for text, expected in (("completion:\n  order: alphabetical\n", "alphabetical"),
+                               ("completion:\n  order: grouped\n", "grouped"),
+                               ("seek:\n  greedy: true\n", "grouped"),
+                               ("completion: [unbalanced\n", "grouped")):
+            f.write_text(text, encoding="utf-8")
+            _complete.reset_completion_settings()
+            assert _complete.completion_order() == expected, text
+
+    def test_a_missing_settings_file_means_grouped_and_is_not_created(self, tmp_path, monkeypatch):
+        f = tmp_path / "none" / "settings.yaml"
+        monkeypatch.setattr("juxt.settings.SETTINGS_PATH", f)
+        _complete.reset_completion_settings()
+        assert _complete.completion_order() == "grouped" and not f.parent.exists()
+
+    def test_reset_makes_the_next_completion_re_read(self, tmp_path, monkeypatch):
+        f = tmp_path / "settings.yaml"
+        monkeypatch.setattr("juxt.settings.SETTINGS_PATH", f)
+        f.write_text("completion:\n  order: alphabetical\n", encoding="utf-8")
+        _complete.reset_completion_settings()
+        assert cli_complete("--", words=["a/{x}.png"])[0] == "--auto"
+        f.write_text("completion:\n  order: grouped\n", encoding="utf-8")
+        assert cli_complete("--", words=["a/{x}.png"])[0] == "--auto"          # still cached
+        _complete.reset_completion_settings()
+        assert cli_complete("--", words=["a/{x}.png"])[0] == "--x"
 
 
 class TestOptionListing:
