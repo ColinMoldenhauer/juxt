@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QColor, QPixmap, QTextCursor
 
 from juxt import theme as _theme
@@ -3642,6 +3642,155 @@ class TestStatusBarExtras:
         assert main_window.view._cmd["caret"] == target
 
 
+def _image_fits_now(view):
+    from juxt.viewer import _image_fits
+
+    return _image_fits(view)
+
+
+class TestZoomAtImageEdges:
+    """Zooming at the cursor works at the edges and corners of the image too."""
+
+    CORNERS = {"top-left": (1, 1), "top-right": (99, 1), "bottom-left": (1, 99), "bottom-right": (99, 99)}
+
+    def _ctrl_wheel(self, view, vp_pt, up=True):
+        from PySide6.QtGui import QWheelEvent
+
+        pt = QPointF(vp_pt)
+        view.wheelEvent(QWheelEvent(pt, view.viewport().mapToGlobal(pt), QPoint(0, 0),
+                                    QPoint(0, 120 if up else -120), Qt.MouseButton.NoButton,
+                                    Qt.KeyboardModifier.ControlModifier, Qt.ScrollPhase.NoScrollPhase, False))
+
+    def _drift(self, view, vp_pt, steps=4):
+        """Largest move, in viewport pixels, of the image point under the cursor."""
+        worst = 0.0
+        for _ in range(steps):
+            before = view.mapToScene(vp_pt)
+            self._ctrl_wheel(view, vp_pt)
+            after = view.mapToScene(vp_pt)
+            zoom = view.transform().m11()
+            worst = max(worst, abs(after.x() - before.x()) * zoom, abs(after.y() - before.y()) * zoom)
+        return worst
+
+    @pytest.mark.parametrize("corner", list(CORNERS))
+    def test_the_point_under_the_cursor_stays_at_every_corner(self, image_view, corner):
+        v = image_view
+        v.fit_image()
+        vp_pt = v.mapFromScene(QPointF(*self.CORNERS[corner]))
+        assert self._drift(v, vp_pt) <= 1.5
+
+    @pytest.mark.parametrize("corner", list(CORNERS))
+    def test_the_view_can_be_centred_on_a_corner(self, image_view, corner):
+        v = image_view
+        v.set_zoom(800)
+        x, y = self.CORNERS[corner]
+        v.centerOn(QPointF(x - 1, y - 1))
+        centre = v.mapToScene(v.viewport().rect().center())
+        assert (centre.x(), centre.y()) == pytest.approx((x - 1, y - 1), abs=0.5)
+
+    def test_zooming_in_the_middle_is_unchanged(self, image_view):
+        v = image_view
+        v.fit_image()
+        assert self._drift(v, v.mapFromScene(QPointF(50, 50))) <= 1.5
+
+    def test_fit_still_fits_the_image_not_the_padded_scene(self, image_view):
+        v = image_view
+        v.fit_image()
+        vp = v.viewport()
+        assert v.transform().m11() == pytest.approx(min(vp.width(), vp.height()) / 100, rel=0.02)
+        v.fit_width()
+        assert v.transform().m11() == pytest.approx(vp.width() / 100, rel=0.02)
+        centre = v.mapToScene(vp.rect().center())
+        assert (centre.x(), centre.y()) == pytest.approx((50, 50), abs=1)
+
+    def _centre(self, view):
+        c = view.mapToScene(view.viewport().rect().center())
+        return (c.x(), c.y())
+
+    def test_a_view_that_is_not_fitted_starts_with_the_image_centred(self, image_view):
+        v = image_view
+        v.fit_off()
+        v.reset_zoom()
+        assert self._centre(v) == pytest.approx((50, 50), abs=1)
+
+    def test_a_new_image_size_comes_up_centred_when_not_fitted(self, image_view):
+        v = image_view
+        v.fit_off()
+        v.reset_zoom()
+        v.pixmaps[(0, 0)] = QPixmap(1400, 1000)               # larger than the view, so Qt does not centre it
+        v.pixmaps[(0, 0)].fill(QColor(10, 10, 10))
+        v._refresh()
+        assert self._centre(v) == pytest.approx((700, 500), abs=1)
+
+    def test_a_grid_cell_gets_a_new_image_centred_too(self, image_view):
+        v = image_view
+        v._cmd_execute("grid sensor")
+        if v._grid_widget is None:
+            pytest.skip("grid view not available in this test environment")
+        cell = v._grid_widget._cells[0]
+        cell.fit_off()
+        pm = QPixmap(1400, 1000)
+        pm.fill(QColor(10, 10, 10))
+        cell.set_pixmap(pm)
+        c = cell.mapToScene(cell.viewport().rect().center())
+        assert (c.x(), c.y()) == pytest.approx((700, 500), abs=1)
+
+    def test_zoom_100_centres_an_image_that_fits(self, image_view):
+        v = image_view
+        v.fit_image()
+        v.set_zoom(100)                                    # 100 px in an 800 x 600 view
+        assert self._centre(v) == pytest.approx((50, 50), abs=1)
+        v.set_zoom(300)
+        assert self._centre(v) == pytest.approx((50, 50), abs=1)
+
+    def test_a_zoom_command_keeps_the_middle_of_the_view(self, image_view):
+        v = image_view
+        v.set_zoom(1200)                                   # a 1200 px image in an 800 x 600 view
+        v.centerOn(QPointF(30, 40))
+        v.set_zoom(1000)
+        assert self._centre(v) == pytest.approx((30, 40), abs=1)
+        v.reset_zoom()
+        assert self._centre(v) == pytest.approx((50, 50), abs=1)    # fits again: centred
+
+    def test_zooming_out_with_the_wheel_recentres_the_image(self, image_view):
+        v = image_view
+        v.fit_image()
+        corner = v.mapFromScene(QPointF(1, 1))
+        for _ in range(5):                                 # to 2.6x: the image fits, the scene around it does not
+            self._ctrl_wheel(v, corner, up=False)
+        assert _image_fits_now(v) and self._centre(v) == pytest.approx((50, 50), abs=1)
+
+    def test_the_crosshair_stays_on_the_image(self, image_view):
+        from PySide6.QtGui import QImage, QPainter
+
+        from juxt.viewer import _paint_crosshair
+
+        v = image_view
+
+        def drawn(scene_pt):
+            img = QImage(v.viewport().size(), QImage.Format_ARGB32)
+            img.fill(0)
+            p = QPainter(img)
+            _paint_crosshair(v, p, scene_pt)
+            p.end()
+            return any(img.pixel(x, y) >> 24 for x in range(img.width()) for y in range(0, img.height(), 3))
+
+        v.fit_image()
+        assert drawn(QPointF(50, 50))
+        assert not drawn(QPointF(-20, 50))                  # in the scene's margin, off the image
+        assert not drawn(QPointF(50, 150))
+
+    def test_a_grid_cell_zooms_at_its_corners_too(self, image_view):
+        v = image_view
+        v._cmd_execute("grid sensor")
+        if v._grid_widget is None:
+            pytest.skip("grid view not available in this test environment")
+        cell = v._grid_widget._cells[0]
+        cell.fit_image()
+        vp_pt = cell.mapFromScene(QPointF(1, 1))
+        assert self._drift(cell, vp_pt) <= 1.5
+
+
 class TestCrosshair:
     def _move(self, view, x, y):
         """Hover *view* at viewport point (x, y) without any button held."""
@@ -3788,7 +3937,7 @@ class TestCrosshair:
         v = image_view
         v.fit_image()
         v._cmd_execute("crosshair on")
-        img = v.mapFromScene(v.sceneRect()).boundingRect()
+        img = v.mapFromScene(v._image_rect()).boundingRect()
         cx, cy = img.center().x(), img.center().y()
         self._move(v, cx, cy)
         shot = v.viewport().grab().toImage()
@@ -3866,7 +4015,7 @@ class TestZeroKeyFits:
         assert v._fit is None
         qtbot.keyClick(v, Qt.Key.Key_0)
         assert v._fit == "image"
-        img = v.mapFromScene(v.sceneRect()).boundingRect()
+        img = v.mapFromScene(v._image_rect()).boundingRect()
         assert img.height() <= v.viewport().height() + 1
 
     def test_zero_fits_every_grid_pane(self, image_view, qtbot):
