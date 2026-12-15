@@ -4570,7 +4570,7 @@ class ImageView(QGraphicsView):
             hint = "click the (0,0) corner" if not pending else "click the (1,1) corner"
             if self._graph_loupe and self._hover_pos is not None:
                 pt = self.mapToScene(self._hover_pos)
-                if self.sceneRect().contains(pt):
+                if QRectF(self._item.pixmap().rect()).contains(pt):
                     loupe = (self._item.pixmap(), pt)
         readout = None if pending is not None or not self._graph_readout_on else self._graph_readout()
         _paint_graphs(self, painter, self._graph_set(), pending,
@@ -4726,7 +4726,7 @@ class ImageView(QGraphicsView):
         self.viewport().update()
 
     def _graph_place(self, scene_pt: QPointF):
-        if not self.sceneRect().contains(scene_pt):
+        if not QRectF(self._item.pixmap().rect()).contains(scene_pt):
             self._flash("click inside the image")
             return
         self._graph_pending.append((scene_pt.x(), scene_pt.y()))
