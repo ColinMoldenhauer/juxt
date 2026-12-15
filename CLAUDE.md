@@ -92,7 +92,7 @@ Triggered by `:`. Type a command and press Enter to execute; Escape or Backspace
 | `:graph-outline [on\|off]` / `:graph-labels [on\|off]` | Draw the graph rectangles in the figure, and name them (both off by default) |
 | `:graph-copy` | Copy the values under the cursor (also middle-click) |
 | `:graph-clear [all]` | Remove the graphs of this image (or pattern); `all` removes those of every image |
-| `:graph-readout [corner\|cursor\|on\|off]` / `:graph-loupe [on\|off]` | Where the values show (bottom left corner, at the cursor, or hidden); magnifier while placing a corner |
+| `:graph-coord-loc [corner\|cursor\|on\|off]` / `:graph-loupe [on\|off]` | Where the values show (bottom left corner, at the cursor, or hidden); magnifier while placing a corner |
 | `:graph-save [PATH]` / `:graph-load [PATH]` | Write the graphs to a YAML file, or replace them by those of one (bare: file dialog) |
 | `:graph-persist [on\|off]` | Keep the graphs per pattern in `~/.juxt/graphs` between sessions (default on) |
 | `:fullscreen` | Toggle fullscreen |

@@ -4195,12 +4195,21 @@ class TestGraphReadout:
     def test_readout_goes_to_the_corner_unless_told_otherwise(self, image_view):
         v = image_view
         assert v._graph_readout_mode == "corner"
-        v._cmd_execute("graph-readout cursor")
+        v._cmd_execute("graph-coord-loc cursor")
         assert v._graph_readout_mode == "cursor"
-        v._cmd_execute("graph-readout")          # bare: toggle
+        v._cmd_execute("graph-coord-loc")          # bare: toggle
         assert v._graph_readout_mode == "corner"
-        v._cmd_execute("graph-readout middle")
+        v._cmd_execute("graph-coord-loc middle")
         assert v._graph_readout_mode == "corner" and "invalid" in v._flash_msg
+
+    def test_the_value_box_command_is_graph_coord_loc(self, image_view):
+        from juxt.viewer import _COMMANDS
+        v = image_view
+        assert "graph-coord-loc" in _COMMANDS and "graph-readout" not in _COMMANDS
+        v._cmd_execute("graph-readout cursor")             # the old name does nothing now
+        assert v._graph_readout_mode == "corner"
+        v._cmd_execute("graph-coord-loc cursor")
+        assert v._graph_readout_mode == "cursor"
 
     def test_loupe_toggles(self, image_view):
         v = image_view
@@ -4215,7 +4224,7 @@ class TestGraphReadout:
     def test_painting_does_not_fail(self, image_view, mode, loupe):
         """Render the view while placing and while reading, in every combination."""
         v = image_view
-        v._cmd_execute(f"graph-readout {mode}")
+        v._cmd_execute(f"graph-coord-loc {mode}")
         v._cmd_execute(f"graph-loupe {loupe}")
         v._cmd_execute("graph-add")
         self._hover(v, 5, 5)                     # the loupe reaches past the image edge
@@ -4270,16 +4279,16 @@ class TestGraphReadout:
         self._place(v)
         self._hover(v, 50, 50)
         shown = v.viewport().grab().toImage()
-        v._cmd_execute("graph-readout off")
+        v._cmd_execute("graph-coord-loc off")
         assert v.viewport().grab().toImage() != shown and "off" in v._flash_msg
-        v._cmd_execute("graph-readout")                    # bare brings it back, in the same place
+        v._cmd_execute("graph-coord-loc")                    # bare brings it back, in the same place
         assert v._graph_readout_on and v._graph_readout_mode == "corner"
-        v._cmd_execute("graph-readout")                    # then toggles the position
+        v._cmd_execute("graph-coord-loc")                    # then toggles the position
         assert v._graph_readout_mode == "cursor"
-        v._cmd_execute("graph-readout off")
-        v._cmd_execute("graph-readout corner")             # a position also switches it on
+        v._cmd_execute("graph-coord-loc off")
+        v._cmd_execute("graph-coord-loc corner")             # a position also switches it on
         assert v._graph_readout_on and v._graph_readout_mode == "corner"
-        v._cmd_execute("graph-readout bogus")
+        v._cmd_execute("graph-coord-loc bogus")
         assert "invalid" in v._flash_msg
 
     def test_graph_clear_removes_the_graphs_of_this_set(self, image_view):

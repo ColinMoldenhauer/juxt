@@ -541,6 +541,7 @@ _COMMANDS = [
     "fullscreen",
     "graph-add",
     "graph-clear",
+    "graph-coord-loc",
     "graph-copy",
     "graph-detect",
     "graph-labels",
@@ -549,7 +550,6 @@ _COMMANDS = [
     "graph-outline",
     "graph-persist",
     "graph-range",
-    "graph-readout",
     "graph-save",
     "graph-select",
     "graph-share",
@@ -605,7 +605,7 @@ _CMD_ARGS: dict[str, list[str]] = {
     "graph-outline": ["on", "off"],
     "graph-persist": ["on", "off"],
     "graph-save": [],    # free text: path; empty -> file dialog
-    "graph-readout": ["corner", "cursor", "on", "off"],
+    "graph-coord-loc": ["corner", "cursor", "on", "off"],
     "graph-range": [],   # free text: XMIN XMAX YMIN YMAX [xlog] [ylog]
     "graph-select": [],  # free text: graph name
     "graph-share": ["on", "off"],
@@ -644,7 +644,7 @@ _FREE_TEXT_ARGS = {"change-key", "graph-load", "graph-range", "graph-save", "gra
 # Commands whose argument is optional: Enter on the bare name runs it without
 # one (a toggle), while a space still moves on to the argument options.
 _BARE_ON_ENTER = {"crosshair", "graph-clear", "graph-labels", "graph-load", "graph-loupe",
-                  "graph-outline", "graph-persist", "graph-range", "graph-readout", "graph-save",
+                  "graph-outline", "graph-persist", "graph-range", "graph-coord-loc", "graph-save",
                   "graph-select", "graph-share", "remove-graph"}
 
 _SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
@@ -704,7 +704,7 @@ _COMMAND_HELP: dict[str, str] = {
     "graph-outline": "outline the graphs in the figure  (on / off; off by default)",
     "graph-labels": "name the outlined graphs  (on / off; off by default)",
     "graph-range":  "set the data values of a graph  (XMIN XMAX YMIN YMAX [xlog] [ylog]; bare opens a form)",
-    "graph-readout": "the data values under the cursor: bottom left corner or next to the cursor, or hidden  (corner / cursor / on / off)",
+    "graph-coord-loc": "the data values under the cursor: bottom left corner or next to the cursor, or hidden  (corner / cursor / on / off)",
     "graph-detect": "find the plot areas of this image and offer them as graphs  (Enter adds, 1-9 toggles, Esc dismisses)",
     "graph-loupe":  "magnifier next to the cursor while placing a corner  (on / off)",
     "graph-save":   "save the graphs to a YAML file  (bare opens a file dialog); they are also kept per pattern automatically",
@@ -972,7 +972,7 @@ def _zoom_at(view: QGraphicsView, factor: float, vp_pt: QPoint) -> None:
 
 _GRAPH_VERBS = {"graph-add", "graph-clear", "graph-copy", "graph-detect", "graph-labels", "graph-load",
                 "graph-loupe", "graph-outline", "graph-persist",
-                "graph-range", "graph-readout", "graph-save", "graph-select", "graph-share",
+                "graph-range", "graph-coord-loc", "graph-save", "graph-select", "graph-share",
                 "remove-graph"}
 
 # Graph commands whose first argument may name the graph they act on.
@@ -4980,7 +4980,7 @@ class ImageView(QGraphicsView):
         if verb in ("graph-save", "graph-load", "graph-persist"):
             self._graph_file_command(verb, " ".join(raw or []).strip())
             return
-        if verb == "graph-readout":
+        if verb == "graph-coord-loc":
             if not args:                                   # bare: back on, else the other position
                 if self._graph_readout_on:
                     self._graph_readout_mode = "cursor" if self._graph_readout_mode == "corner" else "corner"
