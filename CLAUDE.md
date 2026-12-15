@@ -85,9 +85,9 @@ Triggered by `:`. Type a command and press Enter to execute; Escape or Backspace
 | `:zoom N` | Set zoom to N% (e.g. `:zoom 50`, `:zoom 200`) |
 | `:crosshair [on\|off]` | Toggle (bare `:crosshair` + Enter) or set a crosshair through the cursor, projected into every grid pane (Ctrl+Shift+X) |
 | `:graph-add` | Mark a plot area by two clicks, the (0,0) then the (1,1) corner (Enter takes the cursor position, Esc cancels) |
-| `:graph-detect` | Find the plot areas of the image and offer them as graphs (Enter adds them, 1-9 toggles one, Esc dismisses) |
-| `:graph-autorange [G1]` | Read the data range of a graph from the numbers at its ticks (needs `tesseract` on PATH); linear and log axes are told apart |
-| `:graph-range [NAME] XMIN XMAX YMIN YMAX [xlog] [ylog]` | Set the data values at the corners; bare `:graph-range` opens a form |
+| `:graph-detect [no-ocr]` | Find the plot areas of the image and offer them as graphs (Enter adds them and reads their data range with `tesseract` if it is installed, 1-9 toggles one, Esc dismisses; `no-ocr` skips the reading) |
+| `:graph-autorange [G1\|all] [numeric\|time]` | Read the data range of a graph (or of all) from the numbers and dates at its ticks (needs `tesseract` on PATH); upright or rotated labels, linear, log and time axes |
+| `:graph-range [NAME] XMIN XMAX YMIN YMAX [xlog] [ylog] [xtime] [ytime]` | Set the data values at the corners (a date like `2020-03-01` or `Jan 2020` makes a time axis); bare `:graph-range` opens a form |
 | `:graph-select [NAME]` / `:remove-graph [NAME]` | Select (bare: next) or remove a graph |
 | `:graph-share [on\|off]` | One set of graphs for the whole pattern (default) or one per image |
 | `:graph-outline [on\|off]` / `:graph-labels [on\|off]` | Draw the graph rectangles in the figure, and name them (both off by default) |

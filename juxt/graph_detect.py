@@ -163,16 +163,16 @@ def _assemble(h: list[_Seg], v: list[_Seg], p: Params, shape: tuple[int, int]) -
     return kept
 
 
-def _edge_ticks(tm: bytes, w: int, h: int, pos: float, lo: float, hi: float, thick: float,
-                p: Params, max_tick: int) -> int:
-    """Ticks along the vertical line at column *pos* of the w x h mask *tm*.
+def _edge_tick_positions(tm: bytes, w: int, h: int, pos: float, lo: float, hi: float, thick: float,
+                         p: Params, max_tick: int) -> list[int]:
+    """Rows of the ticks along the vertical line at column *pos* of the w x h mask *tm*.
 
     A tick is a thin dash of ink in the two columns beside the line, on either
     side, that stops within *max_tick* px.  A line that runs on (a gridline) is no tick.
     """
     pos, o1 = int(round(pos)), int(math.ceil((thick + 1) / 2))
     lo, hi = max(int(round(lo)), 0), min(int(round(hi)), h)
-    best = 0
+    best: list[int] = []
     for sign in (-1, 1):
         c1, c2 = pos + sign * o1, pos + sign * (o1 + 1)
         if not (0 <= c1 < w and 0 <= c2 < w) or hi <= lo:
@@ -180,16 +180,52 @@ def _edge_ticks(tm: bytes, w: int, h: int, pos: float, lo: float, hi: float, thi
         col1 = tm[lo * w + c1:(hi - 1) * w + c1 + 1:w]
         col2 = tm[lo * w + c2:(hi - 1) * w + c2 + 1:w]
         both = bytes(a & b for a, b in zip(col1, col2))
-        n = 0
+        found = []
         for m in re.finditer(b"\\x01+", both):
             if m.end() - m.start() > p.max_thick:
                 continue
             y, c, run = int(round((m.start() + m.end() - 1) / 2)) + lo, c1, 0
             while 0 <= c < w and tm[y * w + c] and run <= max_tick:
                 c, run = c + sign, run + 1
-            n += run <= max_tick
-        best = max(best, n)
+            if run <= max_tick:
+                found.append(y)
+        if len(found) > len(best):
+            best = found
     return best
+
+
+def _edge_ticks(tm: bytes, w: int, h: int, pos: float, lo: float, hi: float, thick: float,
+                p: Params, max_tick: int) -> int:
+    """How many ticks lie along the vertical line at column *pos* (see `_edge_tick_positions`)."""
+    return len(_edge_tick_positions(tm, w, h, pos, lo, hi, thick, p, max_tick))
+
+
+def tick_positions(grey: bytes, width: int, height: int, edges: tuple[float, float, float, float],
+                   params: Params | None = None) -> tuple[list[int], list[int]]:
+    """Tick marks along the left and bottom edge of the graph *edges* = (l, t, r, b).
+
+    Returns the pixel rows of the ticks on the left edge and the pixel columns
+    of those on the bottom edge, each in increasing order; empty where there
+    are none.  Edges are pixel indices, like `Rect.edges`.
+    """
+    p = params or Params()
+    if width < 8 or height < 8 or len(grey) < width * height:
+        return [], []
+    img = _Image(grey, width, height)
+    l, t, r, b = edges
+    max_tick = max(12, int(0.04 * min(width, height)))
+    best: tuple[list[int], list[int]] = ([], [])
+    for thr in p.levels:
+        tick = img.table(0.5 * thr)
+        tm, tm_t = grey.translate(tick), img.grey_t.translate(tick)
+        for thick in (1.0, 2.0, 3.0):                  # the line width is not known here
+            left = _edge_tick_positions(tm, width, height, l, t - 1, b + 2, thick, p, max_tick)
+            bottom = _edge_tick_positions(tm_t, height, width, b, l - 1, r + 2, thick, p, max_tick)
+            if len(left) + len(bottom) > len(best[0]) + len(best[1]):
+                best = (left, bottom)
+        if max(len(best[0]), len(best[1])) >= p.min_ticks:
+            break
+    return sorted(best[0]), sorted(best[1])
 
 
 def _reading_order(rects: list[Rect], height: int) -> list[Rect]:

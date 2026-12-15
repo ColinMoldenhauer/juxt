@@ -55,8 +55,8 @@ from PySide6.QtWidgets import (
 from . import __version__
 from . import theme as _theme
 from .fuzzy import fuzzy_filter, prefix_filter
-from .graph_detect import detect_graphs
-from .graph_ocr import PAD, OcrError, find_tesseract, read_axes
+from .graph_detect import detect_graphs, tick_positions
+from .graph_ocr import PAD, OcrError, find_tesseract, read_axes, rotated_size
 from .graphs import (
     GraphAxis, GraphStore, apply_range, fmt_value, is_range_token, pattern_id, read_file,
     store_from_dict, store_to_dict, write_file,
@@ -604,7 +604,8 @@ _CMD_ARGS: dict[str, list[str]] = {
     "graph-clear": ["all"],
     "graph-labels": ["on", "off"],
     "graph-load": [],    # free text: path; empty -> file dialog
-    "graph-autorange": [],   # free text: graph name
+    "graph-autorange": ["all", "numeric", "time"],  # or a graph name
+    "graph-detect": ["no-ocr"],
     "graph-loupe": ["on", "off"],
     "graph-outline": ["on", "off"],
     "graph-persist": ["on", "off"],
@@ -647,7 +648,7 @@ _FREE_TEXT_ARGS = {"change-key", "graph-autorange", "graph-load", "graph-range",
 
 # Commands whose argument is optional: Enter on the bare name runs it without
 # one (a toggle), while a space still moves on to the argument options.
-_BARE_ON_ENTER = {"crosshair", "graph-autorange", "graph-clear", "graph-labels", "graph-load", "graph-loupe",
+_BARE_ON_ENTER = {"crosshair", "graph-autorange", "graph-clear", "graph-detect", "graph-labels", "graph-load", "graph-loupe",
                   "graph-outline", "graph-persist", "graph-range", "graph-coord-loc", "graph-save",
                   "graph-select", "graph-share", "remove-graph"}
 
@@ -704,13 +705,13 @@ _COMMAND_HELP: dict[str, str] = {
     "reveal":       "show the current image file in the system file manager",
     "crosshair":    "toggle a crosshair through the cursor, across every grid pane  (on / off to set)",
     "graph-add":    "mark a plot area by two clicks, (0,0) then (1,1) corner, to read data values off it",
-    "graph-autorange": "read the data range of a graph from the numbers at its ticks  (needs tesseract on PATH)",
+    "graph-autorange": "read the data range of a graph from the numbers and dates at its ticks  ([G1|all] [numeric|time]; needs tesseract on PATH)",
     "graph-clear":  "remove the graphs of this image (or pattern); `all` removes those of every image",
     "graph-outline": "outline the graphs in the figure  (on / off; off by default)",
     "graph-labels": "name the outlined graphs  (on / off; off by default)",
     "graph-range":  "set the data values of a graph  (XMIN XMAX YMIN YMAX [xlog] [ylog]; bare opens a form)",
     "graph-coord-loc": "the data values under the cursor: bottom left corner or next to the cursor, or hidden  (corner / cursor / on / off)",
-    "graph-detect": "find the plot areas of this image and offer them as graphs  (Enter adds, 1-9 toggles, Esc dismisses)",
+    "graph-detect": "find the plot areas of this image and offer them as graphs, then read their data range  (Enter adds, 1-9 toggles, Esc dismisses; no-ocr skips the reading)",
     "graph-loupe":  "magnifier next to the cursor while placing a corner  (on / off)",
     "graph-save":   "save the graphs to a YAML file  (bare opens a file dialog); they are also kept per pattern automatically",
     "graph-load":   "replace the graphs by those of a YAML file  (bare opens a file dialog)",
@@ -1097,7 +1098,7 @@ def _paint_graphs(view: QGraphicsView, painter: QPainter, graphs, pending: list 
         tag(min(x, vp.width() - fm.horizontalAdvance(hint) - 10), below, hint, QColor(0, 0, 0, 200))
     elif readout is not None:
         g, (vx, vy) = readout
-        text = f"{g.name}  x={fmt_value(vx)}  y={fmt_value(vy)}"
+        text = f"{g.name}  x={g.x.fmt(vx)}  y={g.y.fmt(vy)}"
         w, h = fm.horizontalAdvance(text) + 8, fm.height() + 2
         if at_cursor and hover is not None:
             x, y = hover.x() + 14, hover.y() + 16
@@ -4859,35 +4860,51 @@ class ImageView(QGraphicsView):
             data = b"".join(data[y * stride:y * stride + w] for y in range(h))
         return data, w, h
 
-    def _graph_autorange(self, g):
-        """Fill the data range of *g* from the numbers printed at its ticks."""
+    def _graph_ocr_session(self):
+        """What reading tick labels needs from the image on show, or None without tesseract."""
         exe = find_tesseract()
         if exe is None:
-            self._flash("tesseract not found on PATH: it reads the tick labels (install it, then retry)")
-            return
+            return None
         grey, gw, gh = self._graph_grey()
         flat = self._graph_flat().convertToFormat(QImage.Format_Grayscale8)
 
-        def strip(box, scale):
+        def strip(box, scale, angle):
             x0, y0, x1, y1 = box
             sub = flat.copy(QRect(x0, y0, x1 - x0, y1 - y0)).scaled(
                 (x1 - x0) * scale, (y1 - y0) * scale, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-            out = QImage(sub.width() + 2 * PAD, sub.height() + 2 * PAD, QImage.Format_Grayscale8)
+            pw, ph = sub.width() + 2 * PAD, sub.height() + 2 * PAD
+            out = QImage(pw, ph, QImage.Format_Grayscale8)
             out.fill(Qt.white)
             painter = QPainter(out)
             painter.drawImage(PAD, PAD, sub)
             painter.end()
+            if angle:                                        # turned about the centre, on white
+                cw, ch = rotated_size(pw, ph, angle)
+                turned = QImage(cw, ch, QImage.Format_Grayscale8)
+                turned.fill(Qt.white)
+                painter = QPainter(turned)
+                painter.setRenderHint(QPainter.SmoothPixmapTransform)
+                painter.translate(cw / 2, ch / 2)
+                painter.rotate(angle)
+                painter.translate(-pw / 2, -ph / 2)
+                painter.drawImage(0, 0, out)
+                painter.end()
+                out = turned
             data = QByteArray()
             buf = QBuffer(data)
             buf.open(QIODevice.WriteOnly)
             out.save(buf, "PNG")
             return bytes(data)
 
-        try:
-            rd = read_axes(exe, g.rect(), (gw, gh), grey, strip)
-        except OcrError as e:
-            self._flash(str(e))
-            return
+        return exe, grey, (gw, gh), strip
+
+    def _graph_read_one(self, session, g, kind: str = "auto") -> tuple[str, bool]:
+        """Fill the data range of *g* from its tick labels: (what was read, whether it changed)."""
+        exe, grey, size, strip = session
+        l, t, r, b = g.rect()                                # scene coordinates: pixel index + 0.5
+        left, bottom = tick_positions(grey, *size, (l - 0.5, t - 0.5, r - 0.5, b - 0.5))
+        rd = read_axes(exe, g.rect(), size, grey, strip,
+                       ticks=([v + 0.5 for v in left], [v + 0.5 for v in bottom]), kind=kind)
         parts, changed = [], False
         for name, fit, n, axis, (p0, p1) in (("x", rd.x, rd.x_labels, g.x, (g.p0[0], g.p1[0])),
                                              ("y", rd.y, rd.y_labels, g.y, (g.p0[1], g.p1[1]))):
@@ -4896,20 +4913,41 @@ class ImageView(QGraphicsView):
                 continue
             lo, hi = fit.value_at(p0), fit.value_at(p1)
             try:
-                new = GraphAxis(lo, hi, fit.log)
+                new = GraphAxis(lo, hi, fit.log, fit.time)
                 new.validate()
             except ValueError as e:
                 parts.append(f"{name}: {e}")
                 continue
-            axis.lo, axis.hi, axis.log = new.lo, new.hi, new.log
+            axis.lo, axis.hi, axis.log, axis.time = new.lo, new.hi, new.log, new.time
             changed = True
-            parts.append(f"{name} {fmt_value(lo)}..{fmt_value(hi)}{' log' if fit.log else ''}"
+            parts.append(f"{name} {new.fmt(lo)}..{new.fmt(hi)}{' log' if fit.log else ' time' if fit.time else ''}"
                          f" ({fit.used}/{fit.total} labels)")
-        self._flash(f"{g.name}: " + ", ".join(parts))
+        return f"{g.name}: " + ", ".join(parts), changed
+
+    def _graph_autorange(self, graphs, kind: str = "auto", prefix: str = "") -> list[str] | None:
+        """Read the data range of each of *graphs*; flashes the outcome (after *prefix*) and returns the lines.
+
+        None, after saying so, when tesseract is not installed or fails.
+        """
+        session = self._graph_ocr_session()
+        if session is None:
+            self._flash("tesseract not found on PATH: it reads the tick labels (install it, then retry)")
+            return None
+        lines, changed = [], False
+        for g in graphs:
+            try:
+                line, did = self._graph_read_one(session, g, kind)
+            except OcrError as e:
+                self._flash(str(e))
+                return None
+            lines.append(line)
+            changed |= did
+        self._flash(prefix + "   ".join(lines))
         if changed:
             self._graph_changed()
+        return lines
 
-    def _graph_detect(self):
+    def _graph_detect(self, ocr: bool = True):
         if self._grid_widget is not None:
             self._flash("graphs are not supported in grid view yet")
             return
@@ -4929,6 +4967,7 @@ class ImageView(QGraphicsView):
                 cand.append(box + [True])
         self._graph_cand = cand or None
         self._graph_cand_key = self._key()
+        self._graph_cand_ocr = ocr
         self.viewport().update()
         if not cand:
             self._flash("no new graph found" if skipped else "no graph found: :graph-add marks one by hand")
@@ -4970,15 +5009,20 @@ class ImageView(QGraphicsView):
         added = []
         for l, t, r, b, on in self._graph_cand or []:
             if on:
-                added.append(gs.add((l, b), (r, t)).name)          # p0 is the (0,0) corner: bottom left
+                added.append(gs.add((l, b), (r, t)))               # p0 is the (0,0) corner: bottom left
+        ocr = getattr(self, "_graph_cand_ocr", True)
         self._graph_cand = None
         if not added:
             self._flash("no candidate switched on")
             self.viewport().update()
             return
+        names = ", ".join(g.name for g in added)
         where = "every image of the pattern" if self._graphs.shared else "this image"
-        self._flash(f"added {', '.join(added)} for {where}; :graph-outline shows them, :graph-range sets the data values")
         self._graph_changed()
+        if ocr and self._graph_autorange(added, prefix=f"added {names}.  ") is not None:
+            return                                                   # the flash tells what was read
+        hint = "tesseract reads the data values (:graph-autorange)" if ocr else ":graph-range sets the data values"
+        self._flash(f"added {names} for {where}; :graph-outline shows them, {hint}")
 
     def _graph_clear(self, all_sets: bool = False):
         """Remove the graphs of the image (or pattern) on show, or of every image."""
@@ -4996,13 +5040,29 @@ class ImageView(QGraphicsView):
         self._flash(f"cleared {n} graph{'s' if n > 1 else ''}")
         self._graph_changed()
 
+    def _graph_autorange_command(self, gs, args: list[str]):
+        """`:graph-autorange [G1|all] [numeric|time]`."""
+        kind, graphs = "auto", [gs.current()]
+        for a in args:
+            if a.lower() in ("numeric", "time"):
+                kind = a.lower()
+            elif a.lower() == "all":
+                graphs = list(gs.graphs)
+            else:
+                g = gs.find(a)
+                if g is None:
+                    self._flash(f"unknown graph: {a!r}  ({', '.join(x.name for x in gs.graphs)}, all)")
+                    return
+                graphs = [g]
+        self._graph_autorange(graphs, kind)
+
     def _graph_copy(self) -> bool:
         r = self._graph_readout()
         if r is None:
             return False
-        _, (vx, vy) = r
-        QApplication.clipboard().setText(f"{vx:.6g}\t{vy:.6g}")
-        self._flash(f"copied: x={fmt_value(vx)}  y={fmt_value(vy)}")
+        g, (vx, vy) = r
+        QApplication.clipboard().setText(f"{g.x.copy_text(vx)}\t{g.y.copy_text(vy)}")
+        self._flash(f"copied: x={g.x.fmt(vx)}  y={g.y.fmt(vy)}")
         return True
 
     def _graph_command(self, verb: str, args: list[str], raw: list[str] | None = None):
@@ -5013,7 +5073,7 @@ class ImageView(QGraphicsView):
             self._graph_clear(all_sets=bool(args) and args[0] == "all")
             return
         if verb == "graph-detect":
-            self._graph_detect()
+            self._graph_detect(ocr="no-ocr" not in [a.lower() for a in args])
             return
         if verb in ("graph-share", "graph-outline", "graph-labels", "graph-loupe"):
             cur = {"graph-share": self._graphs.shared, "graph-outline": self._graph_outline,
@@ -5062,6 +5122,9 @@ class ImageView(QGraphicsView):
         if not gs:
             self._flash("no graph: :graph-add marks one")
             return
+        if verb == "graph-autorange":
+            self._graph_autorange_command(gs, args)
+            return
         # An optional leading graph name; the selected graph otherwise.
         g = gs.current()
         named = bool(args) and (verb != "graph-range"
@@ -5080,9 +5143,6 @@ class ImageView(QGraphicsView):
         elif verb == "remove-graph":
             gs.remove(g)
             self._flash(f"removed {g.name}")
-        elif verb == "graph-autorange":
-            self._graph_autorange(g)
-            return
         elif verb == "graph-range":
             if not args:
                 from .dialogs import GraphRangeDialog
@@ -5095,9 +5155,9 @@ class ImageView(QGraphicsView):
             except ValueError as e:
                 self._flash(f"{g.name}: {e}")
                 return
-            self._flash(f"{g.name}: x {fmt_value(g.x.lo)}..{fmt_value(g.x.hi)}"
-                        f"{' log' if g.x.log else ''}, y {fmt_value(g.y.lo)}..{fmt_value(g.y.hi)}"
-                        f"{' log' if g.y.log else ''}")
+            self._flash(f"{g.name}: x {g.x.fmt(g.x.lo)}..{g.x.fmt(g.x.hi)}"
+                        f"{' log' if g.x.log else ' time' if g.x.time else ''}, y {g.y.fmt(g.y.lo)}..{g.y.fmt(g.y.hi)}"
+                        f"{' log' if g.y.log else ' time' if g.y.time else ''}")
         self._graph_changed()
 
     def reset_zoom(self):

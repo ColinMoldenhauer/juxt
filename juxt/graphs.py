@@ -13,6 +13,8 @@ from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import graph_time
+
 
 @dataclass
 class GraphAxis:
@@ -21,12 +23,27 @@ class GraphAxis:
     lo: float = 0.0
     hi: float = 1.0
     log: bool = False
+    time: bool = False      # values are seconds since 1970-01-01 UTC, shown as dates
 
     def validate(self) -> None:
         if self.lo == self.hi:
             raise ValueError("axis ends must differ")
         if self.log and (self.lo <= 0 or self.hi <= 0):
             raise ValueError("a log axis needs positive ends")
+        if self.log and self.time:
+            raise ValueError("a time axis cannot be logarithmic")
+
+    def fmt(self, v: float) -> str:
+        """*v* for a readout: a date on a time axis, else 4 significant digits."""
+        return graph_time.fmt_time(v, self.hi - self.lo) if self.time else fmt_value(v)
+
+    def copy_text(self, v: float) -> str:
+        """*v* for the clipboard: ISO text on a time axis, else 6 significant digits."""
+        return graph_time.iso(v) if self.time else f"{v:.6g}"
+
+    def edit_text(self, v: float) -> str:
+        """*v* as `apply_range` reads it back."""
+        return graph_time.iso(v) if self.time else f"{v:g}"
 
     def to_data(self, f: float) -> float:
         """Data value at graph coordinate *f*."""
@@ -103,12 +120,16 @@ class Graph:
 
 
 def _axis_to_dict(a: GraphAxis) -> dict:
-    return {"lo": a.lo, "hi": a.hi, "log": a.log}
+    d = {"lo": a.lo, "hi": a.hi, "log": a.log}
+    if a.time:
+        d["time"] = True
+    return d
 
 
 def _axis_from_dict(d: dict | None) -> GraphAxis:
     d = d or {}
-    return GraphAxis(float(d.get("lo", 0.0)), float(d.get("hi", 1.0)), bool(d.get("log", False)))
+    return GraphAxis(float(d.get("lo", 0.0)), float(d.get("hi", 1.0)), bool(d.get("log", False)),
+                     bool(d.get("time", False)))
 
 
 def _point(v) -> tuple[float, float]:
@@ -321,12 +342,12 @@ def fmt_value(v: float) -> str:
     return f"{v:.4g}"
 
 
-RANGE_FLAGS = ("xlog", "ylog", "log", "lin", "linear")
+RANGE_FLAGS = ("xlog", "ylog", "log", "lin", "linear", "xtime", "ytime")
 
 
 def is_range_token(t: str) -> bool:
-    """Is *t* a number or flag of `apply_range` (as opposed to a graph name)?"""
-    if t.lower() in RANGE_FLAGS:
+    """Is *t* a number, date or flag of `apply_range` (as opposed to a graph name)?"""
+    if t.lower() in RANGE_FLAGS or graph_time.is_date_token(t):
         return True
     try:
         float(t)
@@ -338,32 +359,56 @@ def is_range_token(t: str) -> bool:
 def apply_range(g: Graph, tokens: list[str]) -> None:
     """Set the axis ends and scales of *g* from command-style *tokens*.
 
-    `XMIN XMAX YMIN YMAX [xlog] [ylog] [log] [lin]`: four numbers in that
-    order, `xlog`/`ylog` (or `log` for both) for a log scale, `lin` for a
-    linear one on both.  Fewer than four numbers is an error, none at all
-    changes only the scales.  Nothing is changed when anything is invalid.
+    `XMIN XMAX YMIN YMAX [xlog] [ylog] [log] [lin] [xtime] [ytime]`: four
+    values in that order, `xlog`/`ylog` (or `log` for both) for a log scale,
+    `lin` for a linear one on both.  A value written as a date (`2020-03-01`,
+    `Jan 2020`) makes its axis a time axis, as does `xtime`/`ytime` (then a bare
+    `2020` is the start of that year).  Fewer than four values is an error, none
+    at all changes only the scales.  Nothing is changed when anything is invalid.
     """
-    nums: list[float] = []
+    vals: list[str] = []
     xlog, ylog = g.x.log, g.y.log
+    xtime = ytime = None
     for t in tokens:
-        t = t.lower()
-        if t == "xlog":
+        low = t.lower()
+        if low == "xlog":
             xlog = True
-        elif t == "ylog":
+        elif low == "ylog":
             ylog = True
-        elif t == "log":
+        elif low == "log":
             xlog = ylog = True
-        elif t in ("lin", "linear"):
+        elif low in ("lin", "linear"):
             xlog = ylog = False
+        elif low == "xtime":
+            xtime = True
+        elif low == "ytime":
+            ytime = True
         else:
-            try:
-                nums.append(float(t))
-            except ValueError:
-                raise ValueError(f"not a number or flag: {t!r}") from None
-    if nums and len(nums) != 4:
+            vals.append(t)
+    if vals and len(vals) != 4:
         raise ValueError("expected XMIN XMAX YMIN YMAX")
-    x = GraphAxis(*(nums[:2] or (g.x.lo, g.x.hi)), xlog)
-    y = GraphAxis(*(nums[2:] or (g.y.lo, g.y.hi)), ylog)
+
+    def axis(old: GraphAxis, pair: list[str], log: bool, time: bool | None) -> GraphAxis:
+        if not pair:
+            return GraphAxis(old.lo, old.hi, log, bool(old.time if time is None else time))
+        dated = [graph_time.is_date_token(v) for v in pair]
+        if time is None:
+            time = any(dated)
+        if not time:
+            try:
+                return GraphAxis(float(pair[0]), float(pair[1]), log, False)
+            except ValueError:
+                raise ValueError(f"not a number or flag: {pair[0]!r} {pair[1]!r}") from None
+        ends = []
+        for v in pair:
+            c = graph_time.parse_datetime(v)
+            if not c:
+                raise ValueError(f"not a date: {v!r}")
+            ends.append(c[0])
+        return GraphAxis(ends[0], ends[1], log, True)
+
+    x = axis(g.x, vals[:2], xlog, xtime)
+    y = axis(g.y, vals[2:], ylog, ytime)
     x.validate()
     y.validate()
     g.x, g.y = x, y

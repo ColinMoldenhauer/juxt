@@ -986,7 +986,7 @@ class GraphRangeDialog(QDialog):
         for row, (name, ax) in enumerate((("x", graph.x), ("y", graph.y)), start=1):
             grid.addWidget(QLabel(name), row, 0)
             for col, v in enumerate((ax.lo, ax.hi), start=1):
-                edit = QLineEdit(f"{v:g}")
+                edit = QLineEdit(ax.edit_text(v))
                 edit.setMinimumWidth(90)
                 self._edits.append(edit)
                 grid.addWidget(edit, row, col)
