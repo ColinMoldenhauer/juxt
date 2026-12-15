@@ -1,0 +1,11 @@
+# Everything the comparison can use.  The stdlib-only `purepy` extractor and the
+# synthetic scenarios need only numpy, matplotlib and Pillow; scipy adds `morph`,
+# scikit-image `hough`, opencv `lsd`.  An extractor whose package is missing is
+# skipped with a note.  pyyaml is only read when you import juxt graphs files.
+numpy
+matplotlib
+pillow
+scipy
+scikit-image
+opencv-python-headless
+pyyaml
