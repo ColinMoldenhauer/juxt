@@ -238,8 +238,8 @@ class TestReadoutText:
         assert text == "G1  x=0.250  y=0.500" and "X=" not in text
 
     def test_log_axis_graph_coordinate_is_linear_in_decades(self):
-        g = _graph(x=GraphAxis(1, 100, log=True), y=GraphAxis(0, 1))
-        assert g.readout_text(10, 0.5) == "G1  X=10  Y=0.5  (x=0.500  y=0.500)"
+        g = _graph(x=GraphAxis(1, 100, log=True), y=GraphAxis(0, 2))
+        assert g.readout_text(10, 1) == "G1  X=10  Y=1  (x=0.500  y=0.500)"
 
     def test_time_axis_shows_a_date(self):
         lo, hi = graph_time.parse_datetime("2020-01-01")[0], graph_time.parse_datetime("2021-01-01")[0]
@@ -250,3 +250,33 @@ class TestReadoutText:
     def test_value_text_for_the_copy_message(self):
         assert _graph(x=GraphAxis(0, 100), y=GraphAxis(0, 5)).value_text(25, 2.5) == "X=25  Y=2.5"
         assert _graph().value_text(0.25, 0.5) == "x=0.250  y=0.500"
+
+    def test_an_axis_without_data_values_shows_a_dash(self):
+        g = _graph(x=GraphAxis(0, 100))
+        assert g.readout_text(50, 0.5) == "G1  X=50  Y=-  (x=0.500  y=0.500)"
+        g = _graph(y=GraphAxis(100, 300))
+        assert g.readout_text(0.25, 200) == "G1  X=-  Y=200  (x=0.250  y=0.500)"
+        assert g.value_text(0.25, 200) == "X=-  Y=200"
+
+    def test_copy_leaves_an_unset_axis_empty(self):
+        assert _graph(x=GraphAxis(0, 100)).copy_text(50, 0.5) == "50\t"
+        assert _graph(y=GraphAxis(100, 300)).copy_text(0.25, 200) == "\t200"
+        assert _graph(x=GraphAxis(0, 100), y=GraphAxis(0, 5)).copy_text(50, 2.5) == "50\t2.5"
+        assert _graph().copy_text(0.25, 0.5) == "0.25\t0.5"                  # no data values: the graph coordinates
+
+    def test_is_set(self):
+        assert not GraphAxis().is_set and GraphAxis(0, 2).is_set and GraphAxis(log=True).is_set
+
+    def test_a_range_of_0_to_1_is_still_a_range_once_given(self):
+        g = _graph(x=GraphAxis(0, 100), y=GraphAxis(0, 1, known=True))
+        assert g.readout_text(50, 0.5) == "G1  X=50  Y=0.5  (x=0.500  y=0.500)"
+        g = _graph(x=GraphAxis(0, 100))
+        apply_range(g, ["0", "100", "0", "1"])                 # typed: known, though y is the default
+        assert g.y.known and g.readout_text(50, 0.5) == "G1  X=50  Y=0.5  (x=0.500  y=0.500)"
+
+    def test_known_survives_the_graph_file(self):
+        g = _graph(x=GraphAxis(0, 100), y=GraphAxis(0, 1, known=True))
+        back = Graph.from_dict(g.to_dict())
+        assert back.y.known and back.x.is_set and not back.x.known      # x by its values, y by the flag
+        assert "known" not in g.to_dict()["x"] and g.to_dict()["y"]["known"] is True
+        assert not Graph.from_dict(_graph().to_dict()).calibrated

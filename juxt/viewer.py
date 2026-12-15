@@ -56,6 +56,7 @@ from . import __version__
 from . import theme as _theme
 from .fuzzy import fuzzy_filter, prefix_filter
 from .graph_detect import detect_graphs, tick_positions
+from .graph_share import share_axes
 from .graph_ocr import PAD, OcrError, find_tesseract, read_axes, rotated_size
 from .graphs import (
     GraphAxis, GraphStore, apply_range, fmt_value, is_range_token, pattern_id, read_file,
@@ -1110,6 +1111,11 @@ def _paint_graphs(view: QGraphicsView, painter: QPainter, graphs, pending: list 
             x, y = 8, vp.height() - h - 8
         tag(x, y, text, QColor(0, 0, 0, 200))
     painter.restore()
+
+
+def _range_text(name: str, axis: GraphAxis) -> str:
+    """`x 0..10`, with ` log` or ` time` where that applies."""
+    return f"{name} {axis.fmt(axis.lo)}..{axis.fmt(axis.hi)}{' log' if axis.log else ' time' if axis.time else ''}"
 
 
 def _paint_crosshair(view: QGraphicsView, painter: QPainter, scene_pt: QPointF | None) -> None:
@@ -4901,50 +4907,82 @@ class ImageView(QGraphicsView):
 
         return exe, grey, (gw, gh), strip
 
-    def _graph_read_one(self, session, g, kind: str = "auto") -> tuple[str, bool]:
-        """Fill the data range of *g* from its tick labels: (what was read, whether it changed)."""
+    def _graph_read_parts(self, session, g, kind: str = "auto") -> tuple[dict[str, str], dict[str, int], bool]:
+        """Fill the data range of *g* from its tick labels.
+
+        Returns what was read per axis ("x", "y"), the number of labels seen on
+        each axis that could not be read, and whether anything changed.
+        """
         exe, grey, size, strip = session
         l, t, r, b = g.rect()                                # scene coordinates: pixel index + 0.5
         left, bottom = tick_positions(grey, *size, (l - 0.5, t - 0.5, r - 0.5, b - 0.5))
         rd = read_axes(exe, g.rect(), size, grey, strip,
                        ticks=([v + 0.5 for v in left], [v + 0.5 for v in bottom]), kind=kind)
-        parts, changed = [], False
+        parts, failed, changed = {}, {}, False
         for name, fit, n, axis, (p0, p1) in (("x", rd.x, rd.x_labels, g.x, (g.p0[0], g.p1[0])),
                                              ("y", rd.y, rd.y_labels, g.y, (g.p0[1], g.p1[1]))):
             if fit is None:
-                parts.append(f"{name}: no usable labels ({n} read)")
+                parts[name] = f"{name}: no usable labels ({n} read)"
+                failed[name] = n
                 continue
             lo, hi = fit.value_at(p0), fit.value_at(p1)
             try:
-                new = GraphAxis(lo, hi, fit.log, fit.time)
+                new = GraphAxis(lo, hi, fit.log, fit.time, True)
                 new.validate()
             except ValueError as e:
-                parts.append(f"{name}: {e}")
+                parts[name] = f"{name}: {e}"
                 continue
-            axis.lo, axis.hi, axis.log, axis.time = new.lo, new.hi, new.log, new.time
+            axis.lo, axis.hi, axis.log, axis.time, axis.known = new.lo, new.hi, new.log, new.time, True
             changed = True
-            parts.append(f"{name} {new.fmt(lo)}..{new.fmt(hi)}{' log' if fit.log else ' time' if fit.time else ''}"
-                         f" ({fit.used}/{fit.total} labels)")
-        return f"{g.name}: " + ", ".join(parts), changed
+            parts[name] = f"{_range_text(name, new)} ({fit.used}/{fit.total} labels)"
+        return parts, failed, changed
+
+    def _graph_read_one(self, session, g, kind: str = "auto") -> tuple[str, bool]:
+        """Fill the data range of *g* from its tick labels: (what was read, whether it changed)."""
+        parts, _, changed = self._graph_read_parts(session, g, kind)
+        return f"{g.name}: " + ", ".join(parts.values()), changed
+
+    def _graph_share_axes(self, session, outcomes) -> bool:
+        """Give axes without readable labels the range of a lined-up graph with the same ticks.
+
+        *outcomes* are (graph, parts, failed) from `_graph_read_parts`; *parts* is updated.
+        Only axes with next to no labels qualify: labels that are there but do not read
+        are the graph's own, not a sign of a shared axis.
+        """
+        _, grey, size, _ = session
+        graphs = list(self._graph_set().graphs)
+        ticks = {}
+        for h in graphs:
+            l, t, r, b = h.rect()
+            ticks[h.name] = tick_positions(grey, *size, (l - 0.5, t - 0.5, r - 0.5, b - 0.5))
+        wanted = [(g, name) for g, _, failed in outcomes for name, labels in failed.items() if labels <= 2]
+        done = share_axes(wanted, graphs, ticks)
+        parts_of = {g.name: parts for g, parts, _ in outcomes}
+        for g, name, donor in done:
+            parts_of[g.name][name] = f"{_range_text(name, getattr(g, name))} (shared with {donor.name})"
+        return bool(done)
 
     def _graph_autorange(self, graphs, kind: str = "auto", prefix: str = "") -> list[str] | None:
         """Read the data range of each of *graphs*; flashes the outcome (after *prefix*) and returns the lines.
 
-        None, after saying so, when tesseract is not installed or fails.
+        An axis whose labels are not drawn (shared with another subplot) takes the range of that
+        subplot.  None, after saying so, when tesseract is not installed or fails.
         """
         session = self._graph_ocr_session()
         if session is None:
             self._flash("tesseract not found on PATH: it reads the tick labels (install it, then retry)")
             return None
-        lines, changed = [], False
+        outcomes, changed = [], False
         for g in graphs:
             try:
-                line, did = self._graph_read_one(session, g, kind)
+                parts, failed, did = self._graph_read_parts(session, g, kind)
             except OcrError as e:
                 self._flash(str(e))
                 return None
-            lines.append(line)
+            outcomes.append((g, parts, failed))
             changed |= did
+        changed |= self._graph_share_axes(session, outcomes)
+        lines = [f"{g.name}: " + ", ".join(parts.values()) for g, parts, _ in outcomes]
         self._flash(prefix + "   ".join(lines))
         if changed:
             self._graph_changed()
@@ -5064,7 +5102,7 @@ class ImageView(QGraphicsView):
         if r is None:
             return False
         g, (vx, vy) = r
-        QApplication.clipboard().setText(f"{g.x.copy_text(vx)}\t{g.y.copy_text(vy)}")
+        QApplication.clipboard().setText(g.copy_text(vx, vy))
         self._flash("copied: " + g.value_text(vx, vy))
         return True
 

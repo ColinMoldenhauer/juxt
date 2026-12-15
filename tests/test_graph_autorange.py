@@ -17,6 +17,7 @@ from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontInfo, QPainter, QPen, QPixmap
 
 from juxt.graph_ocr import find_tesseract
+from juxt.graphs import GraphAxis
 from juxt.viewer import _COMMAND_HELP, _COMMANDS, ImageView
 from test_graph_ocr import HEADER, fake_tesseract
 
@@ -292,7 +293,7 @@ class TestWithTesseract:
         v._cmd_execute("graph-autorange")
         assert_axes(v, (0, 10, False), (100, 300, False))
         g = v._graph_set().current()
-        g.x.lo, g.x.hi, g.y.lo, g.y.hi = 0.0, 1.0, 0.0, 1.0       # back to uncalibrated
+        g.x, g.y = GraphAxis(), GraphAxis()                          # back to uncalibrated
         (tmp_path / "empty").mkdir()
         monkeypatch.setenv("PATH", str(tmp_path / "empty"))
         v._cmd_execute("graph-autorange")
@@ -488,3 +489,145 @@ class TestDetectReadsTheRange:
         view._cmd_execute("graph-detect")                      # asks again, now with reading
         view._graph_accept_candidates()
         assert all(g.calibrated for g in view._graph_set().graphs)
+
+
+COLS = ((110, 500), (590, 980))                # left, right of the plot areas
+ROWS = ((40, 330), (370, 660))                 # top, bottom (a 40 px gap: the labels below the top row would sit in it)
+XTICKS = (ticks(0, 5, 10, 15, 20), ticks(100, 150, 200))
+YTICKS = (ticks(0, 1, 2, 3), ticks(10, 20, 30))
+
+
+def render_panels(xlabels=(False, True), ylabels=(True, False), xticks=XTICKS, yticks=YTICKS, size=(1040, 720),
+                  top_xticks=None):
+    """A 2x2 grid of plot areas with shared axes: x per column, y per row.
+
+    The tick marks are drawn everywhere; the numbers only on the columns in *ylabels* (y) and
+    the rows in *xlabels* (x), as matplotlib does with `sharex` and `sharey`.  *top_xticks*
+    (one set per column) replaces the x ticks of the top row.
+    Returns the pixmap and the plot areas (left, top, right, bottom), row by row.
+    """
+    pm = QPixmap(*size)
+    pm.fill(QColor(255, 255, 255))
+    p = QPainter(pm)
+    p.setFont(label_font())
+    p.setPen(QPen(QColor(0, 0, 0), 2))
+    boxes = []
+    for i, (t, b) in enumerate(ROWS):
+        for j, (l, r) in enumerate(COLS):
+            boxes.append((l, t, r, b))
+            p.drawLine(l, t, l, b)
+            p.drawLine(l, b, r, b)
+            xs, ys = (top_xticks if top_xticks and i == 0 else xticks)[j], yticks[i]
+            xv, yv = [v for v, _ in xs], [v for v, _ in ys]
+            for v, text in xs:
+                x = l + (v - min(xv)) / (max(xv) - min(xv)) * (r - l)
+                p.drawLine(int(x), b + 2, int(x), b + 8)
+                if xlabels[i]:
+                    p.drawText(QRectF(x - 60, b + 10, 120, 24), Qt.AlignHCenter | Qt.AlignTop, text)
+            for v, text in ys:
+                y = b - (v - min(yv)) / (max(yv) - min(yv)) * (b - t)
+                p.drawLine(l - 8, int(y), l - 2, int(y))
+                if ylabels[j]:
+                    p.drawText(QRectF(l - 90, y - 12, 78, 24), Qt.AlignRight | Qt.AlignVCenter, text)
+    p.end()
+    return pm, boxes
+
+
+def add_boxes(v, boxes):
+    gs = v._graph_set(create=True)
+    for l, t, r, b in boxes:
+        gs.add((l + 0.5, b + 0.5), (r + 0.5, t + 0.5))
+    return gs
+
+
+@pytest.mark.usefixtures("real_tesseract")
+class TestSharedAxes:
+    @pytest.fixture
+    def figure(self, viewer_config, qtbot):
+        pm, boxes = render_panels()
+        v = ImageView(viewer_config, {(0, 0): pm})
+        qtbot.addWidget(v)
+        v.resize(1100, 760)
+        v.show()
+        return v, add_boxes(v, boxes)
+
+    def test_every_graph_gets_both_axes(self, figure):
+        v, gs = figure
+        v._cmd_execute("graph-autorange")
+        # G1 top left, G2 top right, G3 bottom left, G4 bottom right
+        for name, x, y in (("G1", (0, 20), (0, 3)), ("G2", (100, 200), (0, 3)),
+                           ("G3", (0, 20), (10, 30)), ("G4", (100, 200), (10, 30))):
+            g = gs.find(name)
+            assert (g.x.lo, g.x.hi) == pytest.approx(x, abs=0.5) and (g.y.lo, g.y.hi) == pytest.approx(y, abs=0.2), name
+            assert g.x.is_set and g.y.is_set
+        assert gs.find("G1").y.hi != gs.find("G3").y.hi             # the rows differ
+
+    def test_the_message_says_where_a_range_came_from(self, figure):
+        v, gs = figure
+        v._cmd_execute("graph-autorange")
+        msg = v._flash_msg
+        assert "G1: x" in msg and "shared with G3" in msg           # G1 has no x labels, G3 is below it
+        assert "G2: x" in msg and "shared with G4" in msg
+        assert "labels)" in msg                                     # the outer plots were read
+
+    def test_a_single_named_graph_looks_at_all_of_them(self, figure):
+        v, gs = figure
+        v._cmd_execute("graph-autorange G4")                        # the donor of G2's x
+        v._cmd_execute("graph-autorange G2")
+        g = gs.find("G2")
+        assert (g.x.lo, g.x.hi) == pytest.approx((100, 200), abs=0.5) and "shared with G4" in v._flash_msg
+        assert not g.y.is_set and "y: no usable labels" in v._flash_msg   # G1, its y donor, was not read yet
+        v._cmd_execute("graph-autorange G1")
+        v._cmd_execute("graph-autorange G2")                        # now G1 is there
+        assert g.y.hi == pytest.approx(3, abs=0.2) and "shared with G1" in v._flash_msg
+
+    def test_detect_then_read(self, viewer_config, qtbot):
+        pm, _ = render_panels()
+        v = ImageView(viewer_config, {(0, 0): pm})
+        qtbot.addWidget(v)
+        v.resize(1100, 760)
+        v.show()
+        v._cmd_execute("graph-detect")
+        v._graph_accept_candidates()
+        graphs = v._graph_set().graphs
+        assert len(graphs) == 4 and all(g.x.is_set and g.y.is_set for g in graphs)
+        assert "shared with" in v._flash_msg
+
+    def test_ticks_that_differ_are_not_shared(self, viewer_config, qtbot):
+        # the top left has six x ticks, the bottom left five: they are not the same axis
+        pm, boxes = render_panels(top_xticks=(ticks(0, 4, 8, 12, 16, 20), XTICKS[1]))
+        v = ImageView(viewer_config, {(0, 0): pm})
+        qtbot.addWidget(v)
+        v.resize(1100, 760)
+        v.show()
+        gs = add_boxes(v, boxes)
+        v._cmd_execute("graph-autorange")
+        assert not gs.find("G1").x.is_set and "G1: x: no usable labels" in v._flash_msg
+        assert gs.find("G2").x.is_set and "shared with G4" in v._flash_msg       # the right column still is
+
+    def test_labels_that_are_there_win_over_a_neighbour(self, viewer_config, qtbot):
+        pm, boxes = render_panels(xlabels=(True, True), ylabels=(True, True),
+                                  xticks=(ticks(0, 5, 10, 15, 20), ticks(0, 5, 10, 15, 20)),
+                                  yticks=(ticks(0, 1, 2, 3), ticks(10, 20, 30)))
+        v = ImageView(viewer_config, {(0, 0): pm})
+        qtbot.addWidget(v)
+        v.resize(1100, 760)
+        v.show()
+        gs = add_boxes(v, boxes)
+        v._cmd_execute("graph-autorange")
+        assert "shared with" not in v._flash_msg
+        assert (gs.find("G2").x.lo, gs.find("G2").x.hi) == pytest.approx((0, 20), abs=0.5)
+
+
+class TestSharedAxesWithoutTesseract:
+    def test_nothing_is_shared_without_a_reading(self, viewer_config, qtbot, tmp_path, monkeypatch):
+        (tmp_path / "empty").mkdir()
+        monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+        pm, boxes = render_panels()
+        v = ImageView(viewer_config, {(0, 0): pm})
+        qtbot.addWidget(v)
+        v.resize(1100, 760)
+        v.show()
+        gs = add_boxes(v, boxes)
+        v._cmd_execute("graph-autorange")
+        assert "tesseract not found" in v._flash_msg and not any(g.x.is_set for g in gs.graphs)

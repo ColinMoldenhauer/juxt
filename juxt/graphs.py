@@ -24,6 +24,12 @@ class GraphAxis:
     hi: float = 1.0
     log: bool = False
     time: bool = False      # values are seconds since 1970-01-01 UTC, shown as dates
+    known: bool = field(default=False, compare=False)   # a range was given, even if it is the default 0..1
+
+    @property
+    def is_set(self) -> bool:
+        """Does the axis have data values (else it runs 0..1, the graph coordinates)?"""
+        return self.known or self != GraphAxis()
 
     def validate(self) -> None:
         if self.lo == self.hi:
@@ -84,10 +90,12 @@ class Graph:
         return self.x.to_data(fx), self.y.to_data(fy)
 
     def value_text(self, vx: float, vy: float) -> str:
-        """`X=..  Y=..` for a graph with a data range, else the graph coordinates `x=..  y=..`."""
+        """`X=..  Y=..` (`-` for an axis without data values), or the graph coordinates `x=..  y=..` when neither has any."""
         if not self.calibrated:
             return f"x={self.x.to_graph(vx):.3f}  y={self.y.to_graph(vy):.3f}"
-        return f"X={self.x.fmt(vx)}  Y={self.y.fmt(vy)}"
+        x = self.x.fmt(vx) if self.x.is_set else "-"
+        y = self.y.fmt(vy) if self.y.is_set else "-"
+        return f"X={x}  Y={y}"
 
     def readout_text(self, vx: float, vy: float) -> str:
         """The readout for the data point (*vx*, *vy*): name, data values, graph coordinates in brackets."""
@@ -95,6 +103,12 @@ class Graph:
         if not self.calibrated:
             return text
         return f"{text}  (x={self.x.to_graph(vx):.3f}  y={self.y.to_graph(vy):.3f})"
+
+    def copy_text(self, vx: float, vy: float) -> str:
+        """The values for the clipboard, tab separated; empty for an axis without data values when the other has some."""
+        x = self.x.copy_text(vx) if self.x.is_set or not self.calibrated else ""
+        y = self.y.copy_text(vy) if self.y.is_set or not self.calibrated else ""
+        return f"{x}\t{y}"
 
     def pixel(self, vx: float, vy: float) -> tuple[float, float]:
         """Image point of the data value (*vx*, *vy*)."""
@@ -113,7 +127,7 @@ class Graph:
 
     @property
     def calibrated(self) -> bool:
-        return self.x != GraphAxis() or self.y != GraphAxis()
+        return self.x.is_set or self.y.is_set
 
     def to_dict(self) -> dict:
         return {"name": self.name, "p0": list(self.p0), "p1": list(self.p1),
@@ -136,13 +150,15 @@ def _axis_to_dict(a: GraphAxis) -> dict:
     d = {"lo": a.lo, "hi": a.hi, "log": a.log}
     if a.time:
         d["time"] = True
+    if a.known and a == GraphAxis():                       # only then the values cannot tell
+        d["known"] = True
     return d
 
 
 def _axis_from_dict(d: dict | None) -> GraphAxis:
     d = d or {}
     return GraphAxis(float(d.get("lo", 0.0)), float(d.get("hi", 1.0)), bool(d.get("log", False)),
-                     bool(d.get("time", False)))
+                     bool(d.get("time", False)), bool(d.get("known", False)))
 
 
 def _point(v) -> tuple[float, float]:
@@ -403,13 +419,13 @@ def apply_range(g: Graph, tokens: list[str]) -> None:
 
     def axis(old: GraphAxis, pair: list[str], log: bool, time: bool | None) -> GraphAxis:
         if not pair:
-            return GraphAxis(old.lo, old.hi, log, bool(old.time if time is None else time))
+            return GraphAxis(old.lo, old.hi, log, bool(old.time if time is None else time), old.known)
         dated = [graph_time.is_date_token(v) for v in pair]
         if time is None:
             time = any(dated)
         if not time:
             try:
-                return GraphAxis(float(pair[0]), float(pair[1]), log, False)
+                return GraphAxis(float(pair[0]), float(pair[1]), log, False, True)
             except ValueError:
                 raise ValueError(f"not a number or flag: {pair[0]!r} {pair[1]!r}") from None
         ends = []
@@ -418,7 +434,7 @@ def apply_range(g: Graph, tokens: list[str]) -> None:
             if not c:
                 raise ValueError(f"not a date: {v!r}")
             ends.append(c[0])
-        return GraphAxis(ends[0], ends[1], log, True)
+        return GraphAxis(ends[0], ends[1], log, True, True)
 
     x = axis(g.x, vals[:2], xlog, xtime)
     y = axis(g.y, vals[2:], ylog, ytime)
