@@ -46,6 +46,12 @@ These bindings work identically regardless of which mode is active.
 
 `:crosshair` (or `Ctrl+Shift+X`) draws a horizontal and a vertical line through the cursor, spanning the whole image. On a figure whose subplots share an x or y axis, this reads a point in one subplot off against all the others. In grid view the crosshair is projected into every pane at the same image position, so the same data point is marked in each of the congruent plots. The lines follow the cursor while you pan, zoom and step through images, and disappear when it leaves the image. `:crosshair` toggles, `:crosshair on|off` sets it. Switched on, or with the image moving under a resting cursor (a sidebar opening, the window resizing), it is drawn at the cursor right away.
 
+### Reading values off a plot
+
+For a static plot, `:add-graph` turns the cursor position into data coordinates. Click the (0,0) corner of the plot area (its bottom-left, or wherever the origin of the axes is), then the (1,1) corner. The area is outlined and the readout next to the cursor shows graph coordinates from 0 to 1. `:graph-range XMIN XMAX YMIN YMAX` (or a bare `:graph-range`, which opens a small form) gives the corners data values, so the readout shows data coordinates; add `xlog` and/or `ylog` for log axes. Outside an area the selected graph is extrapolated and marked `(outside)`. Middle-click or `:graph-copy` copies the values.
+
+A figure with subplots gets one graph per subplot: run `:add-graph` again and cycle the selected one with `:graph-select`. Graphs are shared by every image of a template (`:graph-share on`, the default), so one calibration serves a whole sweep; `:graph-share off` keeps them per image for plots whose axes differ. Graphs are not saved, and not yet shown in grid view.
+
 ### Other
 
 | Key | Action |
@@ -180,6 +186,11 @@ Press `:` to open command mode. The status bar shows your input and a [fuzzy-fil
 | `:fit-off` | Stop fitting and keep the current zoom |
 | `:zoom N` | Set zoom to N% (e.g. `:zoom 50`, `:zoom 200`) |
 | `:crosshair [on\|off]` | Toggle or set the [crosshair](#crosshair) (same as `Ctrl+Shift+X`) |
+| `:add-graph` | Mark a plot area by two clicks, the (0,0) then the (1,1) corner (Enter takes the cursor position, Esc cancels) |
+| `:graph-range [NAME] XMIN XMAX YMIN YMAX [xlog] [ylog]` | Set the data values at the corners; bare `:graph-range` opens a form |
+| `:graph-select [NAME]` / `:remove-graph [NAME]` | Select (bare: next) or remove a graph |
+| `:graph-share [on\|off]` | One set of graphs for the whole pattern (default) or one per image |
+| `:graph-show [on\|off]` / `:graph-copy` | Show or hide outlines and readout; copy the values under the cursor (also middle-click) |
 | `:fullscreen` | Toggle fullscreen |
 | `:mode tap` | Switch to tap mode |
 | `:mode seek` | Switch to seek mode |

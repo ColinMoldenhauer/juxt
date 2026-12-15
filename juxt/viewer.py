@@ -53,6 +53,7 @@ from PySide6.QtWidgets import (
 from . import __version__
 from . import theme as _theme
 from .fuzzy import fuzzy_filter, prefix_filter
+from .graphs import GraphStore, apply_range, fmt_value
 from .complete import (
     complete_path,
     complete_placeholder_name,
@@ -519,6 +520,7 @@ def _keybinding_conflicts(
 
 
 _COMMANDS = [
+    "add-graph",
     "axis-auto",
     "axis-h",
     "axis-v",
@@ -533,6 +535,11 @@ _COMMANDS = [
     "fit-off",
     "fit-width",
     "fullscreen",
+    "graph-copy",
+    "graph-range",
+    "graph-select",
+    "graph-share",
+    "graph-show",
     "grid",
     "grid-dialog",
     "grid-layout",
@@ -546,6 +553,7 @@ _COMMANDS = [
     "quit",
     "reload",
     "remove-axis",
+    "remove-graph",
     "settings",
     "skip-missing",
     "remove-value",
@@ -577,6 +585,10 @@ _CMD_ARGS: dict[str, list[str]] = {
     "change-key": [],
     "crosshair": ["on", "off"],
     "dim-missing": ["on", "off"],
+    "graph-range": [],   # free text: XMIN XMAX YMIN YMAX [xlog] [ylog]
+    "graph-select": [],  # free text: graph name
+    "graph-share": ["on", "off"],
+    "graph-show": ["on", "off"],
     "grid": [],
     "grid-layout": [],
     "grid-sharex": ["on", "off"],
@@ -584,6 +596,7 @@ _CMD_ARGS: dict[str, list[str]] = {
     "mode": ["tap", "seek", "pin"],
     "pattern": [],  # free-text path / template
     "remove-axis": [],
+    "remove-graph": [],
     "remove-value": [],
     "skip-missing": ["on", "off"],
     "subset": [],   # axis name; the values are then edited as free text
@@ -605,11 +618,13 @@ _ARG_FORMATS: dict[str, str] = {
 # follows it ("value": one of its values, "key": a letter, "": nothing).
 _AXIS_FIRST_ARGS = {"remove-value": "value", "change-key": "key", "remove-axis": ""}
 
-_FREE_TEXT_ARGS = {"change-key", "pattern", "remove-axis", "remove-value", "write"}
+_FREE_TEXT_ARGS = {"change-key", "graph-range", "graph-select", "pattern", "remove-axis",
+                   "remove-graph", "remove-value", "write"}
 
 # Commands whose argument is optional: Enter on the bare name runs it without
 # one (a toggle), while a space still moves on to the argument options.
-_BARE_ON_ENTER = {"crosshair"}
+_BARE_ON_ENTER = {"crosshair", "graph-range", "graph-select", "graph-share", "graph-show",
+                  "remove-graph"}
 
 _SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
@@ -663,6 +678,13 @@ _COMMAND_HELP: dict[str, str] = {
     "copy-cli-command": "copy a juxt command line that reopens this view (axes, values, grid)",
     "reveal":       "show the current image file in the system file manager",
     "crosshair":    "toggle a crosshair through the cursor, across every grid pane  (on / off to set)",
+    "add-graph":    "mark a plot area by two clicks, (0,0) then (1,1) corner, to read data values off it",
+    "graph-range":  "set the data values of a graph  (XMIN XMAX YMIN YMAX [xlog] [ylog]; bare opens a form)",
+    "graph-select": "select a graph by name, or the next one",
+    "graph-share":  "use the same graphs for every image of the pattern  (on / off; on by default)",
+    "graph-show":   "show or hide the graph outlines and the value readout  (on / off)",
+    "graph-copy":   "copy the data values under the cursor  (also middle-click)",
+    "remove-graph": "remove the selected graph, or the one named",
     "dim-missing":  "mark sidebar values with no file at the current position  (on / off)",
     "axis-h":       "lock the primary (←/→) axis to a named axis",
     "axis-v":       "lock the secondary (↑/↓) axis to a named axis",
@@ -864,6 +886,66 @@ def _window_title(
     reserved = len(lead) + (len(pins) + 1 if pins else 0)
     path = _elide_path(path, max(_TITLE_MAX - reserved, _TITLE_PATH_MIN))
     return f"juxt | {lead}{path}" + (f" {pins}" if pins else "")
+
+
+_GRAPH_VERBS = {"add-graph", "graph-copy", "graph-range", "graph-select", "graph-share",
+                "graph-show", "remove-graph"}
+
+
+def _paint_graphs(view: QGraphicsView, painter: QPainter, graphs, pending: list | None,
+                  readout: tuple | None, hint: str | None, hover: QPoint | None) -> None:
+    """Draw graph outlines, the corners placed so far, and the value readout.
+
+    *readout* is (graph, (x, y), inside) for the cursor position, or None;
+    *hint* is a line of text to show next to the cursor while placing.
+    """
+    accent = QColor(_theme.current().accent)
+    painter.save()
+    painter.resetTransform()   # viewport pixel coordinates
+    fm = painter.fontMetrics()
+
+    def tag(x, y, text, bg):
+        w, h = fm.horizontalAdvance(text) + 8, fm.height() + 2
+        painter.fillRect(QRectF(x, y, w, h), bg)
+        painter.setPen(QColor(255, 255, 255))
+        painter.drawText(int(x + 4), int(y + 1 + fm.ascent()), text)
+        return w, h
+
+    for g in (graphs.graphs if graphs else []):
+        l, t, r, b = g.rect()
+        box = view.mapFromScene(QRectF(QPointF(l, t), QPointF(r, b))).boundingRect()
+        cur = g is graphs.current()
+        painter.setBrush(Qt.NoBrush)
+        for pen in (QPen(QColor(255, 255, 255, 170), 3),
+                    QPen(accent if cur else QColor(0, 0, 0, 220), 1, Qt.DashLine)):
+            painter.setPen(pen)
+            painter.drawRect(box)
+        o = view.mapFromScene(QPointF(*g.p0))
+        painter.setPen(QPen(accent, 1))
+        painter.setBrush(accent)
+        painter.drawEllipse(QPointF(o.x() + 0.5, o.y() + 0.5), 3.0, 3.0)
+        tag(box.left(), box.top() - fm.height() - 2, g.name + ("" if g.calibrated else " (uncalibrated)"),
+            accent if cur else QColor(0, 0, 0, 170))
+    for pt in pending or []:
+        v = view.mapFromScene(QPointF(*pt))
+        painter.setPen(QPen(accent, 2))
+        painter.drawLine(v.x() - 6, v.y(), v.x() + 6, v.y())
+        painter.drawLine(v.x(), v.y() - 6, v.x(), v.y() + 6)
+
+    text = hint
+    if text is None and readout is not None:
+        g, (vx, vy), inside = readout
+        text = f"{g.name}  x={fmt_value(vx)}  y={fmt_value(vy)}" + ("" if inside else "  (outside)")
+    if text and hover is not None:
+        w = fm.horizontalAdvance(text) + 8
+        x, y = hover.x() + 14, hover.y() + 16
+        if x + w > view.viewport().width():
+            x = hover.x() - 14 - w
+        if y + fm.height() + 2 > view.viewport().height():
+            y = hover.y() - 16 - fm.height()
+        tag(x, y, text, QColor(0, 0, 0, 200))
+    painter.restore()
+
 
 
 def _paint_crosshair(view: QGraphicsView, painter: QPainter, scene_pt: QPointF | None) -> None:
@@ -1455,6 +1537,13 @@ class ImageView(QGraphicsView):
         self._crosshair: bool = False
         self._cross_pos: QPoint | None = None
         self.set_crosshair(crosshair)
+
+        # Graph readout (:add-graph).  Graphs sit in image pixels; _graph_pending
+        # holds the corners clicked so far while one is being placed.
+        self._graphs = GraphStore()
+        self._graph_show: bool = True
+        self._graph_pending: list[tuple[float, float]] | None = None
+        self._hover_pos: QPoint | None = None
 
         self._refresh()
 
@@ -2289,6 +2378,8 @@ class ImageView(QGraphicsView):
                     pass
         elif verb == "fullscreen":
             self._toggle_fullscreen()
+        elif verb in _GRAPH_VERBS:
+            self._graph_command(verb, args)
         elif verb == "crosshair":
             if not args:
                 on = not self._crosshair
@@ -4320,6 +4411,176 @@ class ImageView(QGraphicsView):
             self._cross_pos = pt if inside else None
         self.viewport().update()
 
+    # ── graph readout ─────────────────────────────────────────────────────────
+
+    def _graph_label(self) -> str:
+        """Template label of the image on show ('' with a single template)."""
+        ax = self.config.template_axis or DEFAULT_TEMPLATE_AXIS
+        if self.config.templates and ax in self.axis_names:
+            i = self.axis_names.index(ax)
+            return str(self.axis_values[i][self.pos[i]])
+        return ""
+
+    def _graph_set(self, create: bool = False):
+        return self._graphs.get(self._graph_label(), self._key(), create)
+
+    def _graph_active(self) -> bool:
+        """Is there anything of graphs to track or paint right now."""
+        if self._grid_widget is not None:
+            return False
+        return self._graph_pending is not None or (self._graph_show and bool(self._graph_set()))
+
+    def _graph_readout(self):
+        """(graph, (x, y), inside) under the cursor, or None.
+
+        A graph whose area holds the cursor wins; outside every area the
+        selected graph is extrapolated, so a point just past an axis end reads.
+        """
+        gs = self._graph_set()
+        if not gs or self._hover_pos is None:
+            return None
+        pt = self.mapToScene(self._hover_pos)
+        if not self.sceneRect().contains(pt):
+            return None
+        g = gs.hit(pt.x(), pt.y())
+        inside = g is not None
+        g = g or gs.current()
+        return g, g.data(pt.x(), pt.y()), inside
+
+    def _paint_graphs(self, painter: QPainter):
+        pending = self._graph_pending
+        hint = None
+        if pending is not None:
+            hint = "click the (0,0) corner" if not pending else "click the (1,1) corner"
+        _paint_graphs(self, painter, self._graph_set() if self._graph_show else None,
+                      pending,
+                      None if pending is not None or not self._graph_show else self._graph_readout(),
+                      hint, self._hover_pos)
+
+    def start_graph_placement(self):
+        if self._grid_widget is not None:
+            self._flash("graphs are not supported in grid view yet")
+            return
+        if self._item.pixmap().isNull():
+            self._flash("no image")
+            return
+        self._graph_pending = []
+        self._graph_show = True
+        self.viewport().setCursor(Qt.CrossCursor)
+        self._flash("click the (0,0) corner of the plot area, then the (1,1) corner  "
+                    "(Esc cancels, Enter takes the cursor position)", 600000)
+
+    def _graph_end_placement(self):
+        self._graph_pending = None
+        _set_crosshair_cursor(self, self._crosshair)
+        self.viewport().update()
+
+    def _graph_place(self, scene_pt: QPointF):
+        if not self.sceneRect().contains(scene_pt):
+            self._flash("click inside the image")
+            return
+        self._graph_pending.append((scene_pt.x(), scene_pt.y()))
+        if len(self._graph_pending) < 2:
+            self._flash("now click the (1,1) corner", 600000)
+            self.viewport().update()
+            return
+        p0, p1 = self._graph_pending
+        gs = self._graph_set(create=True)
+        try:
+            g = gs.add(p0, p1)
+        except ValueError as e:
+            self._flash(f"graph not added: {e}")
+        else:
+            where = "every image of the pattern" if self._graphs.shared else "this image"
+            self._flash(f"added {g.name} for {where}; :graph-range sets its data values")
+        self._graph_end_placement()
+
+    def _graph_place_key(self, event) -> bool:
+        """Keys while a graph is being placed; True when *event* was taken."""
+        k = event.key()
+        if k == Qt.Key_Escape:
+            self._graph_end_placement()
+            self._flash("graph placement cancelled")
+            return True
+        if k in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
+            pos = self._hover_pos or self.viewport().mapFromGlobal(QCursor.pos())
+            self._graph_place(self.mapToScene(pos))
+            return True
+        return False
+
+    def _graph_copy(self) -> bool:
+        r = self._graph_readout() if self._graph_show else None
+        if r is None:
+            return False
+        _, (vx, vy), _ = r
+        QApplication.clipboard().setText(f"{vx:.6g}\t{vy:.6g}")
+        self._flash(f"copied: x={fmt_value(vx)}  y={fmt_value(vy)}")
+        return True
+
+    def _graph_command(self, verb: str, args: list[str]):
+        if verb == "add-graph":
+            self.start_graph_placement()
+            return
+        if verb in ("graph-share", "graph-show"):
+            cur = self._graphs.shared if verb == "graph-share" else self._graph_show
+            if not args:
+                on = not cur
+            elif args[0] in ("on", "off"):
+                on = args[0] == "on"
+            else:
+                self._flash(f"invalid argument: {args[0]!r}  (on / off)")
+                return
+            if verb == "graph-share":
+                self._graphs.set_shared(on, self._graph_label(), self._key())
+            else:
+                self._graph_show = on
+            self.viewport().update()
+            self._flash(f"{verb} {'on' if on else 'off'}")
+            return
+        if verb == "graph-copy":
+            if not self._graph_copy():
+                self._flash("no graph value under the cursor")
+            return
+        gs = self._graph_set()
+        if not gs:
+            self._flash("no graph: :add-graph marks one")
+            return
+        # An optional leading graph name; the selected graph otherwise.
+        g = gs.current()
+        named = bool(args) and (verb != "graph-range"
+                                or any(x.name.lower() == args[0] for x in gs.graphs))
+        if named:
+            g = gs.find(args[0])
+            if g is None:
+                self._flash(f"unknown graph: {args[0]!r}  ({', '.join(x.name for x in gs.graphs)})")
+                return
+            args = args[1:]
+        if verb == "graph-select":
+            if len(gs.graphs) > 1 and g is gs.current() and not args:
+                g = gs.cycle(1)
+            gs.select(g)
+            self._flash(f"selected {g.name}")
+        elif verb == "remove-graph":
+            gs.remove(g)
+            self._flash(f"removed {g.name}")
+        elif verb == "graph-range":
+            if not args:
+                from .dialogs import GraphRangeDialog
+                dlg = GraphRangeDialog(g, self.window())
+                if dlg.exec() != QDialog.Accepted:
+                    return
+                args = dlg.tokens()
+            try:
+                apply_range(g, args)
+            except ValueError as e:
+                self._flash(f"{g.name}: {e}")
+                return
+            self._flash(f"{g.name}: x {fmt_value(g.x.lo)}..{fmt_value(g.x.hi)}"
+                        f"{' log' if g.x.log else ''}, y {fmt_value(g.y.lo)}..{fmt_value(g.y.hi)}"
+                        f"{' log' if g.y.log else ''}")
+        self.viewport().update()
+        self.state_changed.emit()
+
     def reset_zoom(self):
         if self._grid_widget is not None:
             self._grid_widget.reset_zoom()
@@ -4357,6 +4618,10 @@ class ImageView(QGraphicsView):
         # A pending :pattern subset question takes every key until answered.
         if self._pattern_choice is not None:
             self._pattern_choice_key(event)
+            return
+
+        if (self._graph_pending is not None and self._cmd is None and self._sel is None
+                and self._graph_place_key(event)):
             return
 
         # Ctrl+C copies a sidebar text selection when there is one.  Checked
@@ -4566,11 +4831,24 @@ class ImageView(QGraphicsView):
     def mouseDoubleClickEvent(self, _event):
         self.fit_image()
 
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton and self._graph_pending is not None:
+            self._graph_place(self.mapToScene(event.position().toPoint()))
+            event.accept()
+            return
+        if event.button() == Qt.MiddleButton and self._graph_copy():
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
     def mouseMoveEvent(self, event):
         super().mouseMoveEvent(event)
+        self._hover_pos = event.position().toPoint()
         if self._crosshair:
-            self._cross_pos = event.position().toPoint()
+            self._cross_pos = self._hover_pos
             # A full repaint, not a scroll blit, so no stale lines linger.
+            self.viewport().update()
+        elif self._graph_active():
             self.viewport().update()
 
     def mouseReleaseEvent(self, event):
@@ -4578,15 +4856,19 @@ class ImageView(QGraphicsView):
         _set_crosshair_cursor(self, self._crosshair)   # the hand drag resets it
 
     def viewportEvent(self, event):
-        if event.type() == QEvent.Type.Leave and self._cross_pos is not None:
-            self._cross_pos = None
-            self.viewport().update()
+        if event.type() == QEvent.Type.Leave:
+            self._hover_pos = None
+            if self._cross_pos is not None or self._graph_active():
+                self._cross_pos = None
+                self.viewport().update()
         return super().viewportEvent(event)
 
     def drawForeground(self, painter: QPainter, rect):
         super().drawForeground(painter, rect)
         if self._cross_pos is not None:
             _paint_crosshair(self, painter, self.mapToScene(self._cross_pos))
+        if self._graph_active():
+            self._paint_graphs(painter)
 
     def wheelEvent(self, event):
         mods = event.modifiers()

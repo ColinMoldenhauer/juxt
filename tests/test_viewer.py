@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import pytest
 
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QColor, QPixmap, QTextCursor
+from PySide6.QtWidgets import QApplication
 
 from juxt import theme as _theme
 from juxt.viewer import ImageView, NavMode
@@ -3875,3 +3876,190 @@ class TestZeroKeyFits:
         v._cmd_execute("zoom 300")
         qtbot.keyClick(v, Qt.Key.Key_0)
         assert all(c._fit == "image" for c in v._grid_widget._cells)
+
+
+class TestGraphReadout:
+    """:add-graph, :graph-range and the value readout (single view; images are 100x100)."""
+
+    def _vp(self, view, x, y):
+        """Viewport point of the image pixel (x, y)."""
+        return view.mapFromScene(QPointF(x, y))
+
+    def _event(self, view, kind, x, y, button=Qt.MouseButton.NoButton):
+        from PySide6.QtGui import QMouseEvent
+
+        pt = QPointF(self._vp(view, x, y))
+        return QMouseEvent(kind, pt, view.viewport().mapToGlobal(pt), button, button,
+                           Qt.KeyboardModifier.NoModifier)
+
+    def _hover(self, view, x, y):
+        view.mouseMoveEvent(self._event(view, QEvent.Type.MouseMove, x, y))
+
+    def _click(self, view, x, y, button=Qt.MouseButton.LeftButton):
+        view.mousePressEvent(self._event(view, QEvent.Type.MouseButtonPress, x, y, button))
+
+    def _place(self, view, p0=(10, 90), p1=(90, 10)):
+        view._cmd_execute("add-graph")
+        self._click(view, *p0)
+        self._click(view, *p1)
+
+    def test_commands_are_listed_and_helped(self):
+        from juxt.viewer import _CMD_ARGS, _COMMAND_HELP, _COMMANDS, _GRAPH_VERBS
+
+        for verb in _GRAPH_VERBS | {"remove-graph"}:
+            assert verb in _COMMAND_HELP, verb
+        assert _GRAPH_VERBS <= set(_COMMANDS) and "remove-graph" in _CMD_ARGS
+        assert _CMD_ARGS["graph-share"] == ["on", "off"]
+
+    def test_two_clicks_place_a_graph_without_panning(self, image_view):
+        v = image_view
+        v._cmd_execute("add-graph")
+        assert v._graph_pending == []
+        self._click(v, 10, 90)
+        assert v._graph_pending == [pytest.approx((10, 90), abs=1)]
+        self._click(v, 90, 10)
+        assert v._graph_pending is None
+        g = v._graph_set().current()
+        assert g.name == "G1"
+        assert g.p0 == pytest.approx((10, 90), abs=1) and g.p1 == pytest.approx((90, 10), abs=1)
+        assert "added G1" in v._flash_msg
+
+    def test_click_outside_the_image_is_refused(self, image_view):
+        v = image_view
+        v._cmd_execute("add-graph")
+        self._click(v, -50, 20)
+        assert v._graph_pending == [] and "inside" in v._flash_msg
+
+    def test_corners_on_one_line_add_nothing(self, image_view):
+        v = image_view
+        self._place(v, (10, 50), (10, 20))
+        assert not v._graph_set() and v._graph_pending is None
+        assert "not added" in v._flash_msg
+
+    def test_escape_cancels(self, image_view, qtbot):
+        v = image_view
+        v._cmd_execute("add-graph")
+        self._click(v, 10, 90)
+        qtbot.keyClick(v, Qt.Key_Escape)
+        assert v._graph_pending is None and not v._graph_set()
+
+    def test_enter_takes_the_cursor_position(self, image_view, qtbot):
+        v = image_view
+        v._cmd_execute("add-graph")
+        self._hover(v, 20, 80)
+        qtbot.keyClick(v, Qt.Key_Return)
+        assert v._graph_pending == [pytest.approx((20, 80), abs=1)]
+
+    def test_command_mode_still_works_while_placing(self, image_view, qtbot):
+        v = image_view
+        v._cmd_execute("add-graph")
+        qtbot.keyClicks(v, ":")
+        assert v._cmd is not None and v._graph_pending == []
+
+    def test_readout_in_data_coordinates_with_a_log_axis(self, image_view):
+        v = image_view
+        self._place(v)
+        v._cmd_execute("graph-range 0 100 1e-3 10 ylog")
+        self._hover(v, 50, 50)               # the centre of the plot area
+        g, (x, y), inside = v._graph_readout()
+        assert inside and x == pytest.approx(50, abs=1.5) and y == pytest.approx(0.1, rel=0.2)
+        self._hover(v, 10, 90)               # the (0, 0) corner
+        _, (x, y), _ = v._graph_readout()
+        assert x == pytest.approx(0, abs=1.5) and y == pytest.approx(1e-3, rel=0.2)
+
+    def test_outside_the_area_extrapolates_the_selected_graph(self, image_view):
+        v = image_view
+        self._place(v)
+        self._hover(v, 95, 50)
+        g, (x, _), inside = v._graph_readout()
+        assert not inside and x > 1.0
+
+    def test_readout_is_none_off_the_image_or_without_graphs(self, image_view):
+        v = image_view
+        self._hover(v, 50, 50)
+        assert v._graph_readout() is None
+        self._place(v)
+        self._hover(v, 500, 50)
+        assert v._graph_readout() is None
+
+    def test_bad_range_changes_nothing_and_says_so(self, image_view):
+        v = image_view
+        self._place(v)
+        v._cmd_execute("graph-range 1 2 3")
+        assert "expected" in v._flash_msg and not v._graph_set().current().calibrated
+        v._cmd_execute("graph-range 0 10 0 10 xlog")
+        assert "log axis" in v._flash_msg
+
+    def test_graphs_are_shared_across_the_pattern_by_default(self, image_view):
+        v = image_view
+        self._place(v)
+        v.pos = [1, 1]
+        v._refresh()
+        assert v._graph_set() is not None and v._graph_set().current().name == "G1"
+
+    def test_unshared_graphs_belong_to_one_image(self, image_view):
+        v = image_view
+        self._place(v)
+        v._cmd_execute("graph-share off")
+        assert v._graph_set().current().name == "G1"       # the image on show keeps it
+        v.pos = [1, 1]
+        v._refresh()
+        assert not v._graph_set()
+        self._place(v, (20, 80), (60, 40))
+        v.pos = [0, 0]
+        v._refresh()
+        assert v._graph_set().current().p0 == pytest.approx((10, 90), abs=1)
+
+    def test_select_cycles_and_remove_drops(self, image_view):
+        v = image_view
+        self._place(v)
+        self._place(v, (20, 80), (40, 60))
+        gs = v._graph_set()
+        assert gs.current().name == "G2"
+        v._cmd_execute("graph-select")
+        assert gs.current().name == "G1"
+        v._cmd_execute("graph-select g2")
+        assert gs.current().name == "G2"
+        v._cmd_execute("remove-graph g1")
+        assert [g.name for g in gs.graphs] == ["G2"]
+        v._cmd_execute("remove-graph")
+        assert not v._graph_set()
+
+    def test_range_can_name_a_graph_and_numbers_are_not_names(self, image_view):
+        v = image_view
+        self._place(v)
+        self._place(v, (20, 80), (40, 60))
+        v._cmd_execute("graph-range g1 1 2 3 4")
+        a, b = v._graph_set().graphs
+        assert a.x.hi == 2 and b.x.hi == 1.0      # the first number is not a name
+
+    def test_middle_click_copies_the_values(self, image_view):
+        v = image_view
+        self._place(v)
+        v._cmd_execute("graph-range 0 100 0 100")
+        self._hover(v, 50, 50)
+        self._click(v, 50, 50, Qt.MouseButton.MiddleButton)
+        x, y = QApplication.clipboard().text().split("\t")
+        assert float(x) == pytest.approx(50, abs=1.5) and float(y) == pytest.approx(50, abs=1.5)
+
+    def test_hide_stops_tracking_and_painting(self, image_view):
+        v = image_view
+        self._place(v)
+        assert v._graph_active()
+        v._cmd_execute("graph-show off")
+        assert not v._graph_active()
+
+    def test_dialog_tokens_round_trip_through_apply_range(self, image_view, qtbot):
+        from juxt.dialogs import GraphRangeDialog
+        from juxt.graphs import apply_range
+
+        v = image_view
+        self._place(v)
+        g = v._graph_set().current()
+        dlg = GraphRangeDialog(g)
+        qtbot.addWidget(dlg)
+        dlg._edits[0].setText("1"); dlg._edits[1].setText("1000")
+        dlg._edits[2].setText("-5"); dlg._edits[3].setText("5")
+        dlg._logs[0].setChecked(True)
+        apply_range(g, dlg.tokens())
+        assert (g.x.lo, g.x.hi, g.x.log, g.y.lo, g.y.hi, g.y.log) == (1, 1000, True, -5, 5, False)

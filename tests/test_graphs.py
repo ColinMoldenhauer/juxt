@@ -1,0 +1,131 @@
+"""Pixel -> data calibration of graphs read off a static plot (no Qt)."""
+import math
+
+import pytest
+
+from juxt.graphs import (Graph, GraphAxis, GraphSet, GraphStore, apply_range,
+                         fmt_value)
+
+
+def _graph(**kw):
+    # Image y runs downwards: (0, 0) is the bottom-left corner of the plot.
+    return Graph("G1", (100, 400), (500, 100), **kw)
+
+
+class TestAxis:
+    def test_linear(self):
+        a = GraphAxis(10, 30)
+        assert a.to_data(0.5) == 20
+        assert a.to_graph(30) == 1
+
+    def test_log_is_linear_in_the_exponent(self):
+        a = GraphAxis(1e-3, 10, log=True)
+        assert a.to_data(0) == pytest.approx(1e-3)
+        assert a.to_data(0.75) == pytest.approx(1.0)
+        assert a.to_graph(1.0) == pytest.approx(0.75)
+
+    @pytest.mark.parametrize("axis", [GraphAxis(1, 1), GraphAxis(0, 10, log=True),
+                                      GraphAxis(-1, 10, log=True)])
+    def test_invalid_axes_are_refused(self, axis):
+        with pytest.raises(ValueError):
+            axis.validate()
+
+
+class TestGraph:
+    def test_corners_are_zero_and_one_whatever_their_direction(self):
+        g = _graph()
+        assert g.frac(100, 400) == (0, 0)
+        assert g.frac(500, 100) == (1, 1)
+        assert g.frac(300, 250) == (0.5, 0.5)    # image y runs the other way
+
+    def test_uncalibrated_data_is_the_graph_coordinate(self):
+        g = _graph()
+        assert g.data(200, 250) == (0.25, 0.5)
+        assert not g.calibrated
+
+    def test_calibrated_roundtrip_with_a_log_y(self):
+        g = _graph(x=GraphAxis(0, 100), y=GraphAxis(1e-2, 1e2, log=True))
+        vx, vy = g.data(300, 250)
+        assert (vx, vy) == pytest.approx((50, 1.0))
+        assert g.pixel(vx, vy) == pytest.approx((300, 250))
+        assert g.calibrated
+
+    def test_degenerate_corners_are_refused(self):
+        with pytest.raises(ValueError):
+            Graph("G", (10, 10), (10, 50))
+
+    def test_contains_and_rect(self):
+        g = _graph()
+        assert g.contains(300, 250) and not g.contains(50, 250)
+        assert g.rect() == (100, 100, 500, 400)
+
+
+class TestApplyRange:
+    def test_four_numbers_and_flags(self):
+        g = _graph()
+        apply_range(g, ["0", "100", "1e-3", "10", "ylog"])
+        assert (g.x, g.y) == (GraphAxis(0, 100), GraphAxis(1e-3, 10, True))
+
+    def test_flags_alone_keep_the_ends(self):
+        g = _graph(x=GraphAxis(1, 100), y=GraphAxis(0, 5))
+        apply_range(g, ["xlog"])
+        assert (g.x, g.y) == (GraphAxis(1, 100, True), GraphAxis(0, 5))
+        apply_range(g, ["lin"])
+        assert not g.x.log
+
+    @pytest.mark.parametrize("tokens", [["1", "2", "3"], ["a", "b", "c", "d"],
+                                        ["0", "10", "0", "10", "xlog"], ["1", "1", "0", "1"]])
+    def test_bad_input_changes_nothing(self, tokens):
+        g = _graph(x=GraphAxis(2, 3))
+        with pytest.raises(ValueError):
+            apply_range(g, tokens)
+        assert g.x == GraphAxis(2, 3) and g.y == GraphAxis()
+
+
+class TestGraphSet:
+    def test_names_are_reused_after_removal_and_the_new_graph_is_selected(self):
+        s = GraphSet()
+        a, b = s.add((0, 0), (1, 1)), s.add((2, 2), (3, 3))
+        assert (a.name, b.name, s.current()) == ("G1", "G2", b)
+        s.remove(a)
+        assert s.current() is b and s.add((0, 0), (5, 5)).name == "G1"
+
+    def test_hit_prefers_the_selected_of_overlapping_graphs(self):
+        s = GraphSet()
+        a, b = s.add((0, 0), (100, 100)), s.add((50, 50), (150, 150))
+        assert s.hit(75, 75) is b
+        s.select(a)
+        assert s.hit(75, 75) is a and s.hit(120, 120) is b and s.hit(200, 200) is None
+
+    def test_find_by_name_or_number(self):
+        s = GraphSet()
+        a = s.add((0, 0), (1, 1))
+        assert s.find("g1") is a and s.find("1") is a and s.find("2") is None
+
+
+class TestGraphStore:
+    def test_shared_is_one_set_per_template_label(self):
+        st = GraphStore()
+        st.get("L1", (0, 1), create=True).add((0, 0), (1, 1))
+        assert st.get("L1", (5, 5)) is st.get("L1", (0, 1))
+        assert st.get("L2", (0, 1)) is None
+
+    def test_unshared_is_one_set_per_image(self):
+        st = GraphStore(shared=False)
+        st.get("L1", (0, 1), create=True).add((0, 0), (1, 1))
+        assert st.get("L1", (0, 2)) is None
+
+    def test_switching_scope_keeps_the_graphs_of_the_image_on_show(self):
+        st = GraphStore()
+        st.get("L", (0,), create=True).add((0, 0), (1, 1))
+        st.set_shared(False, "L", (0,))
+        assert st.get("L", (0,)) and st.get("L", (1,)) is None
+        st.get("L", (0,)).add((5, 5), (6, 6))
+        st.set_shared(True, "L", (0,))      # the shared set already exists: it wins
+        assert len(st.get("L", (0,)).graphs) == 1
+
+
+def test_fmt_value():
+    assert fmt_value(0) == "0" and fmt_value(1234.5678) == "1235"
+    assert fmt_value(1 / 3) == "0.3333" and fmt_value(1.5e-6) == "1.5e-06"
+    assert not math.isnan(float(fmt_value(2.0)))

@@ -84,6 +84,11 @@ Triggered by `:`. Type a command and press Enter to execute; Escape or Backspace
 | `:fit-off` | Stop fitting; keep the current zoom |
 | `:zoom N` | Set zoom to N% (e.g. `:zoom 50`, `:zoom 200`) |
 | `:crosshair [on\|off]` | Toggle (bare `:crosshair` + Enter) or set a crosshair through the cursor, projected into every grid pane (Ctrl+Shift+X) |
+| `:add-graph` | Mark a plot area by two clicks, the (0,0) then the (1,1) corner (Enter takes the cursor position, Esc cancels) |
+| `:graph-range [NAME] XMIN XMAX YMIN YMAX [xlog] [ylog]` | Set the data values at the corners; bare `:graph-range` opens a form |
+| `:graph-select [NAME]` / `:remove-graph [NAME]` | Select (bare: next) or remove a graph |
+| `:graph-share [on\|off]` | One set of graphs for the whole pattern (default) or one per image |
+| `:graph-show [on\|off]` / `:graph-copy` | Show or hide outlines and readout; copy the values under the cursor (also middle-click) |
 | `:fullscreen` | Toggle fullscreen |
 | `:mode tap\|seek\|pin` | Switch navigation mode |
 | `:switch-last` | Toggle between current and previous position (same as Spacebar) |

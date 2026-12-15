@@ -231,6 +231,11 @@ Some commands
 | `:zoom N` | set zoom to N% |
 | `:pattern [LABEL] PATH` | change the template without restarting; with several templates, `LABEL` picks the one to edit or add |
 | `:crosshair [on\|off]` | crosshair through the cursor, in every grid pane (`Ctrl+Shift+X`) |
+| `:add-graph` | mark a plot area by two clicks, the (0,0) then the (1,1) corner (Enter takes the cursor position, Esc cancels) |
+| `:graph-range [NAME] XMIN XMAX YMIN YMAX [xlog] [ylog]` | Set the data values at the corners; bare `:graph-range` opens a form |
+| `:graph-select [NAME]` / `:remove-graph [NAME]` | Select (bare: next) or remove a graph |
+| `:graph-share [on\|off]` | One set of graphs for the whole pattern (default) or one per image |
+| `:graph-show [on\|off]` / `:graph-copy` | Show or hide outlines and readout; copy the values under the cursor (also middle-click) |
 | `:fullscreen` | toggle fullscreen |
 | `:version` | show the juxt version (`juxt --version` from the shell) |
 | `:mode tap\|seek\|pin` | switch navigation mode |
