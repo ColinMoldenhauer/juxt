@@ -17,7 +17,8 @@ from pathlib import Path
 from typing import Literal
 
 from PySide6.QtCore import (
-    QEvent, Qt, QFileSystemWatcher, QPoint, QPointF, QRect, QRectF, QTimer, QUrl, Signal,
+    QBuffer, QByteArray, QEvent, QIODevice, Qt, QFileSystemWatcher, QPoint, QPointF, QRect, QRectF,
+    QTimer, QUrl, Signal,
 )
 from PySide6.QtGui import (
     QColor,
@@ -55,8 +56,9 @@ from . import __version__
 from . import theme as _theme
 from .fuzzy import fuzzy_filter, prefix_filter
 from .graph_detect import detect_graphs
+from .graph_ocr import PAD, OcrError, find_tesseract, read_axes
 from .graphs import (
-    GraphStore, apply_range, fmt_value, is_range_token, pattern_id, read_file,
+    GraphAxis, GraphStore, apply_range, fmt_value, is_range_token, pattern_id, read_file,
     store_from_dict, store_to_dict, write_file,
 )
 from .complete import (
@@ -540,6 +542,7 @@ _COMMANDS = [
     "fit-width",
     "fullscreen",
     "graph-add",
+    "graph-autorange",
     "graph-clear",
     "graph-coord-loc",
     "graph-copy",
@@ -601,6 +604,7 @@ _CMD_ARGS: dict[str, list[str]] = {
     "graph-clear": ["all"],
     "graph-labels": ["on", "off"],
     "graph-load": [],    # free text: path; empty -> file dialog
+    "graph-autorange": [],   # free text: graph name
     "graph-loupe": ["on", "off"],
     "graph-outline": ["on", "off"],
     "graph-persist": ["on", "off"],
@@ -638,12 +642,12 @@ _ARG_FORMATS: dict[str, str] = {
 # follows it ("value": one of its values, "key": a letter, "": nothing).
 _AXIS_FIRST_ARGS = {"remove-value": "value", "change-key": "key", "remove-axis": ""}
 
-_FREE_TEXT_ARGS = {"change-key", "graph-load", "graph-range", "graph-save", "graph-select",
+_FREE_TEXT_ARGS = {"change-key", "graph-autorange", "graph-load", "graph-range", "graph-save", "graph-select",
                    "pattern", "remove-axis", "remove-graph", "remove-value", "write"}
 
 # Commands whose argument is optional: Enter on the bare name runs it without
 # one (a toggle), while a space still moves on to the argument options.
-_BARE_ON_ENTER = {"crosshair", "graph-clear", "graph-labels", "graph-load", "graph-loupe",
+_BARE_ON_ENTER = {"crosshair", "graph-autorange", "graph-clear", "graph-labels", "graph-load", "graph-loupe",
                   "graph-outline", "graph-persist", "graph-range", "graph-coord-loc", "graph-save",
                   "graph-select", "graph-share", "remove-graph"}
 
@@ -700,6 +704,7 @@ _COMMAND_HELP: dict[str, str] = {
     "reveal":       "show the current image file in the system file manager",
     "crosshair":    "toggle a crosshair through the cursor, across every grid pane  (on / off to set)",
     "graph-add":    "mark a plot area by two clicks, (0,0) then (1,1) corner, to read data values off it",
+    "graph-autorange": "read the data range of a graph from the numbers at its ticks  (needs tesseract on PATH)",
     "graph-clear":  "remove the graphs of this image (or pattern); `all` removes those of every image",
     "graph-outline": "outline the graphs in the figure  (on / off; off by default)",
     "graph-labels": "name the outlined graphs  (on / off; off by default)",
@@ -970,13 +975,13 @@ def _zoom_at(view: QGraphicsView, factor: float, vp_pt: QPoint) -> None:
         view.centerOn(view._image_rect().center())
 
 
-_GRAPH_VERBS = {"graph-add", "graph-clear", "graph-copy", "graph-detect", "graph-labels", "graph-load",
+_GRAPH_VERBS = {"graph-add", "graph-autorange", "graph-clear", "graph-copy", "graph-detect", "graph-labels", "graph-load",
                 "graph-loupe", "graph-outline", "graph-persist",
                 "graph-range", "graph-coord-loc", "graph-save", "graph-select", "graph-share",
                 "remove-graph"}
 
 # Graph commands whose first argument may name the graph they act on.
-_GRAPH_TARGET_VERBS = {"graph-range", "graph-select", "remove-graph"}
+_GRAPH_TARGET_VERBS = {"graph-autorange", "graph-range", "graph-select", "remove-graph"}
 
 _LOUPE_ZOOM = 6      # magnification of the placement loupe
 _LOUPE_PIXELS = 21   # image pixels it shows across (odd: one is the centre)
@@ -4835,20 +4840,73 @@ class ImageView(QGraphicsView):
             self._graph_cand = None
         return self._graph_cand
 
-    def _graph_grey(self) -> tuple[bytes, int, int]:
-        """The image on show as packed 8-bit grey, transparent pixels white."""
+    def _graph_flat(self) -> QImage:
+        """The image on show, transparent pixels white."""
         img = self._item.pixmap().toImage()
         flat = QImage(img.size(), QImage.Format_RGB32)
         flat.fill(Qt.white)
         painter = QPainter(flat)
         painter.drawImage(0, 0, img)
         painter.end()
-        grey = flat.convertToFormat(QImage.Format_Grayscale8)
+        return flat
+
+    def _graph_grey(self) -> tuple[bytes, int, int]:
+        """The image on show as packed 8-bit grey, transparent pixels white."""
+        grey = self._graph_flat().convertToFormat(QImage.Format_Grayscale8)
         w, h, stride = grey.width(), grey.height(), grey.bytesPerLine()
         data = bytes(grey.constBits())
         if stride != w:                                    # rows are padded to 4 bytes
             data = b"".join(data[y * stride:y * stride + w] for y in range(h))
         return data, w, h
+
+    def _graph_autorange(self, g):
+        """Fill the data range of *g* from the numbers printed at its ticks."""
+        exe = find_tesseract()
+        if exe is None:
+            self._flash("tesseract not found on PATH: it reads the tick labels (install it, then retry)")
+            return
+        flat = self._graph_flat().convertToFormat(QImage.Format_Grayscale8)
+
+        def strip(box, scale):
+            x0, y0, x1, y1 = box
+            sub = flat.copy(QRect(x0, y0, x1 - x0, y1 - y0)).scaled(
+                (x1 - x0) * scale, (y1 - y0) * scale, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+            out = QImage(sub.width() + 2 * PAD, sub.height() + 2 * PAD, QImage.Format_Grayscale8)
+            out.fill(Qt.white)
+            painter = QPainter(out)
+            painter.drawImage(PAD, PAD, sub)
+            painter.end()
+            data = QByteArray()
+            buf = QBuffer(data)
+            buf.open(QIODevice.WriteOnly)
+            out.save(buf, "PNG")
+            return bytes(data)
+
+        try:
+            rd = read_axes(exe, g.rect(), (flat.width(), flat.height()), strip)
+        except OcrError as e:
+            self._flash(str(e))
+            return
+        parts, changed = [], False
+        for name, fit, n, axis, (p0, p1) in (("x", rd.x, rd.x_labels, g.x, (g.p0[0], g.p1[0])),
+                                             ("y", rd.y, rd.y_labels, g.y, (g.p0[1], g.p1[1]))):
+            if fit is None:
+                parts.append(f"{name}: no usable labels ({n} read)")
+                continue
+            lo, hi = fit.value_at(p0), fit.value_at(p1)
+            try:
+                new = GraphAxis(lo, hi, fit.log)
+                new.validate()
+            except ValueError as e:
+                parts.append(f"{name}: {e}")
+                continue
+            axis.lo, axis.hi, axis.log = new.lo, new.hi, new.log
+            changed = True
+            parts.append(f"{name} {fmt_value(lo)}..{fmt_value(hi)}{' log' if fit.log else ''}"
+                         f" ({fit.used}/{fit.total} labels)")
+        self._flash(f"{g.name}: " + ", ".join(parts))
+        if changed:
+            self._graph_changed()
 
     def _graph_detect(self):
         if self._grid_widget is not None:
@@ -5021,6 +5079,9 @@ class ImageView(QGraphicsView):
         elif verb == "remove-graph":
             gs.remove(g)
             self._flash(f"removed {g.name}")
+        elif verb == "graph-autorange":
+            self._graph_autorange(g)
+            return
         elif verb == "graph-range":
             if not args:
                 from .dialogs import GraphRangeDialog

@@ -45,6 +45,27 @@ jobs:
             libxcb-xkb1 \
             libfontconfig1
 
+      # Optional at runtime (juxt reads tick labels with it when it is on PATH).  Installed
+      # here so the OCR tests run on every platform; the tests themselves also change
+      # PATH to cover the case that it is missing.
+      - name: Install tesseract (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y tesseract-ocr fonts-dejavu-core
+
+      - name: Install tesseract (macOS)
+        if: runner.os == 'macOS'
+        run: brew install tesseract
+
+      - name: Install tesseract (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install tesseract --no-progress -y
+          "C:\Program Files\Tesseract-OCR" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Show tesseract version
+        run: tesseract --version
+
       - name: Install package with all extras
         run: pip install -e ".[test]"
 
@@ -80,10 +101,12 @@ jobs:
           TEST_SSH_PORT: "2222"
           TEST_SSH_KEY: /tmp/test_key
           TEST_SSH_USER: runner
+          JUXT_REQUIRE_TESSERACT: "1"
         run: pytest -v
 
       - name: Run tests (Windows / macOS — SSH tests skipped)
         if: runner.os != 'Linux'
         env:
           QT_QPA_PLATFORM: offscreen
+          JUXT_REQUIRE_TESSERACT: "1"
         run: pytest -v

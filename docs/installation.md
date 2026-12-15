@@ -40,6 +40,17 @@ pip install juxt
 
 This installs juxt and its three runtime dependencies: **PySide6** (the Qt GUI toolkit), **PyYAML** (config parsing) and **paramiko** (SSH, for [remote image directories](remote.md)).
 
+## Optional: tesseract for reading tick labels
+
+`:graph-autorange` reads the numbers at the ticks of a plot with [tesseract](https://github.com/tesseract-ocr/tesseract), which juxt looks for on `PATH` when the command runs. Nothing else needs it, and juxt says so when it is missing.
+
+| Platform | Install |
+|---|---|
+| Debian / Ubuntu | `sudo apt install tesseract-ocr` |
+| macOS | `brew install tesseract` |
+| Windows | `choco install tesseract`, or the [UB Mannheim installer](https://github.com/UB-Mannheim/tesseract/wiki); add its folder to `PATH` |
+| conda | `conda install -c conda-forge tesseract` |
+
 ## Development install
 
 Clone the repo and install in editable mode:
