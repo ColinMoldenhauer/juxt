@@ -2046,18 +2046,30 @@ class TestGridPaneFromTheKeyboard:
         image_view._cmd_execute("grid-pane next")
         assert "needs a grid" in image_view._flash_msg
 
-    def test_ctrl_tab_and_ctrl_shift_tab(self, grid, qtbot):
-        qtbot.keyClick(grid, Qt.Key.Key_Tab, Qt.KeyboardModifier.ControlModifier)
+    @staticmethod
+    def _press(view, key, mods):
+        # straight to the handler: an earlier test's open prompt keeps an app-wide Tab filter alive
+        from PySide6.QtCore import QEvent
+        from PySide6.QtGui import QKeyEvent
+        view.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, key, mods))
+
+    def test_ctrl_tab_and_ctrl_shift_tab(self, grid):
+        ctrl, shift = Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.ShiftModifier
+        self._press(grid, Qt.Key.Key_Tab, ctrl)
         assert grid._grid_focus == 1
-        qtbot.keyClick(grid, Qt.Key.Key_Backtab, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+        self._press(grid, Qt.Key.Key_Backtab, ctrl | shift)
         assert grid._grid_focus == 0
-        qtbot.keyClick(grid, Qt.Key.Key_Tab, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+        self._press(grid, Qt.Key.Key_Tab, ctrl | shift)
         assert grid._grid_focus == 1                              # Shift on Tab goes back too (0 wraps to 1)
 
-    def test_ctrl_tab_without_a_grid_does_nothing(self, image_view, qtbot):
+    def test_ctrl_tab_without_a_grid_does_nothing(self, image_view):
         before = list(image_view.pos)
-        qtbot.keyClick(image_view, Qt.Key.Key_Tab, Qt.KeyboardModifier.ControlModifier)
+        self._press(image_view, Qt.Key.Key_Tab, Qt.KeyboardModifier.ControlModifier)
         assert image_view.pos == before
+
+    def test_a_plain_tab_does_not_switch_the_pane(self, grid):
+        self._press(grid, Qt.Key.Key_Tab, Qt.KeyboardModifier.NoModifier)
+        assert grid._grid_focus == 0
 
     def test_the_command_is_registered(self):
         from juxt.viewer import _BARE_ON_ENTER, _COMMAND_HELP, _COMMANDS
