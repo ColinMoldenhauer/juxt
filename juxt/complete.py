@@ -149,6 +149,30 @@ def reset_placeholder_shapes() -> None:
     _shape_cache = None
 
 
+_order_cache: str | None = None
+
+
+def completion_order() -> str:
+    """`completion.order` of ~/.juxt/settings.yaml: "grouped" or "alphabetical"."""
+    global _order_cache
+    if _order_cache is None:
+        order = "grouped"
+        try:
+            from .settings import SETTINGS_PATH, load_settings
+            order = load_settings(SETTINGS_PATH, write=False).completion_order
+        except Exception:
+            pass  # a broken settings file must not break completion
+        _order_cache = order
+    return _order_cache
+
+
+def reset_completion_settings() -> None:
+    """Drop everything cached from the settings (shapes and order)."""
+    global _order_cache
+    reset_placeholder_shapes()
+    _order_cache = None
+
+
 def shape_for(name: str, shapes: dict[str, str] | None = None) -> str | None:
     """The value shape for a placeholder name, or None when it is unknown."""
     if shapes is None:
@@ -521,30 +545,54 @@ def sftp_listdir(sftp):
 # that option.  Read by `_parse_axis_pins` in juxt/__main__.py, not argparse.
 PIN_OPTION = "--pin"
 
-# Mirrors the parser in juxt/__main__.py, plus PIN_OPTION; kept in sync by a test.
-CLI_OPTIONS = [
-    "-a", "--auto",
-    "-h", "--help",
-    "-V", "--version",
-    "-s", "--separator",
-    "--axis-h", "--axis-v",
-    "--cached", "--cache-dir",
-    "--full-path",
-    "--grid", "--grid-layout", "--grid-values",
-    "--info", "--no-info",
-    "--keys", "--no-keys",
-    "--list-axes",
-    "--subset-interactive",
-    "--max-depth",
-    "--name",
-    "--no-sharex", "--no-sharey", "--no-watch",
-    PIN_OPTION,
-    "--save",
-    "--squeeze",
-    "--status-bar", "--no-status-bar",
-    "--template-axis",
-    "--watch-interval",
-]
+# The options by what they are for, in the order they are offered (the groups
+# of `juxt --help`).  A short form sits next to its long one.  Together they
+# mirror the parser in juxt/__main__.py, plus PIN_OPTION; a test keeps them in sync.
+CLI_OPTION_GROUPS: dict[str, list[str]] = {
+    "pins": [PIN_OPTION],
+    "detection": ["-s", "--separator", "-a", "--auto", "--max-depth", "--template-axis",
+                  "--full-path", "--squeeze", "--subset-interactive"],
+    "remote": ["--cached", "--cache-dir", "--watch-interval", "--no-watch"],
+    "panels": ["--info", "--no-info", "--status-bar", "--no-status-bar", "--keys", "--no-keys"],
+    "grid": ["--grid", "--grid-layout", "--grid-values", "--no-sharex", "--no-sharey"],
+    "start view": ["--axis-h", "--axis-v", "--name"],
+    "output": ["--list-axes", "--save", "-h", "--help", "-V", "--version"],
+}
+CLI_OPTIONS = [opt for group in CLI_OPTION_GROUPS.values() for opt in group]
+
+
+def _alphabetical_key(option: str) -> tuple[str, str]:
+    """Sort key like a locale-aware `sort`: dashes and case do not count."""
+    return re.sub(r"[^a-z0-9]", "", option.lower()), option
+
+
+def option_candidates(cur: str, pins: list[str]) -> list[str]:
+    """What `--<Tab>` offers for the word *cur*, given the template's *pins*.
+
+    "grouped" (the default): the pins, then the options by group, see
+    `offered_options`.  "alphabetical": every pin and option that starts with
+    *cur*, in one alphabetical list.
+    """
+    if completion_order() == "alphabetical":
+        return sorted((o for o in pins + CLI_OPTIONS if o.startswith(cur)), key=_alphabetical_key)
+    if cur == "-":
+        return offered_options(cur)
+    # Pins first: with a template on the line they are what is wanted most.
+    return [o for o in pins if o.startswith(cur)] + offered_options(cur)
+
+
+def offered_options(cur: str) -> list[str]:
+    """The options worth listing for the word *cur*, in group order.
+
+    A bare `-` offers the short ones only.  The `--no-X` negations stay out of
+    a plain `--` listing, where they would double it, and appear once `--n` is
+    typed.  Whatever *cur* spells out in full is always offered.
+    """
+    if cur == "-":
+        return [o for o in CLI_OPTIONS if not o.startswith("--")]
+    return [o for o in CLI_OPTIONS
+            if o.startswith(cur) and (cur.startswith("--n") or not o.startswith("--no-"))]
+
 
 # Options taking a value juxt cannot know before the images are scanned.
 _OPAQUE_VALUE_OPTIONS = {
@@ -849,7 +897,7 @@ def cli_complete(cur: str, prev: str = "", words: list[str] | None = None) -> li
                     if (pin := _pin_group(flag, vals, names))}
             pins = [f"--{n}" for n in names
                     if not is_reserved_axis_name(n) and f"--{n}" not in used]
-            return [o for o in pins + CLI_OPTIONS if o.startswith(cur)]
+            return option_candidates(cur, pins)
 
     # An option placed before PATH is not in `groups`, but may be the previous word.
     if prev in _OPAQUE_VALUE_OPTIONS and not (groups and groups[-1][0] == prev):

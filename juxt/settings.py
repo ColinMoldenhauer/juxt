@@ -198,6 +198,15 @@ loading:
 pattern:
   subset: smart
 
+# Tab completion of the juxt command line: the order of the options offered
+# for `--<Tab>`.
+#   grouped       the template's --NAME pins first, then the options in the
+#                 groups of `juxt --help`; the --no-X negations wait until
+#                 `--n` is typed, and a bare `-` lists the short options only
+#   alphabetical  every option in one alphabetical list
+completion:
+  order: grouped
+
 # How an axis' values are laid out in the info sidebar.
 # Values are packed into rows, joined by "separator"; a value never breaks
 # across lines (one too long for a row is cut with an ellipsis). Once any
@@ -289,6 +298,17 @@ loading:
   threads: 0                # images loaded at once; 0 = automatic (CPUs, at most 8)
   remote_cache_days: 7      # drop downloads unused this long; 0 = keep none
 """,
+    "completion": """
+
+# Tab completion of the juxt command line: the order of the options offered
+# for `--<Tab>`.
+#   grouped       the template's --NAME pins first, then the options in the
+#                 groups of `juxt --help`; the --no-X negations wait until
+#                 `--n` is typed, and a bare `-` lists the short options only
+#   alphabetical  every option in one alphabetical list
+completion:
+  order: grouped
+""",
     "pattern": """
 # What :pattern does with the values picked for axes the new pattern keeps
 # (placeholders of the same name), e.g. a subset from --subset-interactive:
@@ -362,6 +382,7 @@ class Settings:
     sidebar_copy: str = "selected"
     sidebar_open: bool = True
     pattern_subset: str = "smart"
+    completion_order: str = "grouped"
     loading_threads: int = 0
     remote_cache_days: float = 7.0
     max_vals: int = 3
@@ -392,6 +413,19 @@ def _parse_pattern_subset(value: object) -> str:
     log.warning("Invalid pattern.subset %r (expected %s); using smart",
                 value, " | ".join(_PATTERN_SUBSET_MODES))
     return "smart"
+
+
+COMPLETION_ORDERS = ("grouped", "alphabetical")
+
+
+def _parse_completion_order(value: object) -> str:
+    """Normalise `completion.order` to one of `COMPLETION_ORDERS`."""
+    word = str(value).strip().lower()
+    if word in COMPLETION_ORDERS:
+        return word
+    log.warning("Invalid completion.order %r (expected %s); using grouped",
+                value, " or ".join(COMPLETION_ORDERS))
+    return "grouped"
 
 
 def _parse_sidebar_copy(value: object) -> str:
@@ -495,6 +529,9 @@ def load_settings(path: Path = SETTINGS_PATH, write: bool = True) -> Settings:
         pattern = data.get("pattern") or {}
         if isinstance(pattern, dict) and "subset" in pattern:
             s.pattern_subset = _parse_pattern_subset(pattern["subset"])
+        completion = data.get("completion") or {}
+        if isinstance(completion, dict) and "order" in completion:
+            s.completion_order = _parse_completion_order(completion["order"])
         sidebar = data.get("sidebar") or {}
         if isinstance(sidebar, dict):
             value_list = sidebar.get("value_list") or {}

@@ -28,7 +28,7 @@ These bindings work identically regardless of which mode is active.
 |---|---|
 | double-click | Fit image to window |
 | `0` | Fit image to window (`:zoom 100` for 100%) |
-| `Ctrl` + scroll wheel | Zoom in/out, anchored under the cursor |
+| `Ctrl` + scroll wheel | Zoom in/out at the cursor, also at the edges and corners of the image (the view may reach past the edge for this) |
 | Click + drag | Pan the image |
 | Right-click | Context menu: copy the image path or the image itself |
 | `Enter` | Toggle fullscreen |

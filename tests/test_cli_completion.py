@@ -11,7 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from juxt.complete import CLI_OPTIONS, PIN_OPTION, bash_script, cli_complete, main
+import juxt.complete as _complete
+from juxt.complete import (CLI_OPTION_GROUPS, CLI_OPTIONS, PIN_OPTION, bash_script,
+                           cli_complete, main)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 COMPLETION_BASH = REPO_ROOT / "juxt" / "completion.bash"
@@ -83,6 +85,115 @@ class TestCliComplete:
         assert declared | {PIN_OPTION} == set(CLI_OPTIONS)
 
 
+@pytest.fixture(autouse=True)
+def _grouped_order(monkeypatch):
+    """The option order comes from the user's settings; these tests assume the default."""
+    monkeypatch.setattr(_complete, "_order_cache", "grouped")
+
+
+class TestAlphabeticalOrder:
+    """`completion.order: alphabetical` gives the single sorted list back."""
+
+    T = "plots/{sensor}/{band}.png"
+
+    @pytest.fixture(autouse=True)
+    def _alphabetical(self, monkeypatch):
+        monkeypatch.setattr(_complete, "_order_cache", "alphabetical")
+
+    def test_everything_is_one_sorted_list_pins_included(self):
+        got = cli_complete("--", words=[self.T])
+        assert got[:4] == ["--auto", "--axis-h", "--axis-v", "--band"]
+        assert "--sensor" in got[4:] and set(got) == set(CLI_OPTIONS) - {
+            o for o in CLI_OPTIONS if not o.startswith("--")} | {"--sensor", "--band"}
+
+    def test_negations_and_short_options_are_all_offered(self):
+        got = cli_complete("-", words=[self.T])
+        assert {"--no-info", "--no-watch", "-s", "-a", "--sensor"} <= set(got)
+
+    def test_dashes_and_case_do_not_count_in_the_order(self):
+        got = cli_complete("--cache", words=[self.T])
+        assert got == ["--cached", "--cache-dir"]       # as `sort` in a UTF-8 locale
+
+    def test_a_prefix_narrows_like_before(self):
+        assert cli_complete("--gr", words=[self.T]) == ["--grid", "--grid-layout", "--grid-values"]
+
+
+class TestOrderSetting:
+    def test_the_helper_reads_completion_order_from_settings(self, tmp_path, monkeypatch):
+        f = tmp_path / "settings.yaml"
+        monkeypatch.setattr("juxt.settings.SETTINGS_PATH", f)
+        for text, expected in (("completion:\n  order: alphabetical\n", "alphabetical"),
+                               ("completion:\n  order: grouped\n", "grouped"),
+                               ("seek:\n  greedy: true\n", "grouped"),
+                               ("completion: [unbalanced\n", "grouped")):
+            f.write_text(text, encoding="utf-8")
+            _complete.reset_completion_settings()
+            assert _complete.completion_order() == expected, text
+
+    def test_a_missing_settings_file_means_grouped_and_is_not_created(self, tmp_path, monkeypatch):
+        f = tmp_path / "none" / "settings.yaml"
+        monkeypatch.setattr("juxt.settings.SETTINGS_PATH", f)
+        _complete.reset_completion_settings()
+        assert _complete.completion_order() == "grouped" and not f.parent.exists()
+
+    def test_reset_makes_the_next_completion_re_read(self, tmp_path, monkeypatch):
+        f = tmp_path / "settings.yaml"
+        monkeypatch.setattr("juxt.settings.SETTINGS_PATH", f)
+        f.write_text("completion:\n  order: alphabetical\n", encoding="utf-8")
+        _complete.reset_completion_settings()
+        assert cli_complete("--", words=["a/{x}.png"])[0] == "--auto"
+        f.write_text("completion:\n  order: grouped\n", encoding="utf-8")
+        assert cli_complete("--", words=["a/{x}.png"])[0] == "--auto"          # still cached
+        _complete.reset_completion_settings()
+        assert cli_complete("--", words=["a/{x}.png"])[0] == "--x"
+
+
+class TestOptionListing:
+    """`--<Tab>` lists the axis pins first, then the options by group, without clutter."""
+
+    T = "plots/{sensor}/{band}.png"
+
+    def test_pins_come_first_then_the_options_in_group_order(self):
+        got = cli_complete("--", words=[self.T])
+        assert got[:2] == ["--sensor", "--band"]
+        assert got[2] == PIN_OPTION
+        groups = list(CLI_OPTION_GROUPS.values())
+        order = [o for g in groups for o in g if o in got]
+        assert got[2:] == order
+
+    def test_groups_are_not_interleaved(self):
+        got = cli_complete("--", words=[self.T])
+        pos = {o: i for i, o in enumerate(got)}
+        for group in CLI_OPTION_GROUPS.values():
+            idx = sorted(pos[o] for o in group if o in pos)
+            assert idx == list(range(idx[0], idx[0] + len(idx))), group
+
+    def test_negations_wait_until_n_is_typed(self):
+        plain = cli_complete("--", words=[self.T])
+        assert not [o for o in plain if o.startswith("--no-")]
+        assert {"--no-info", "--no-keys", "--no-watch"} <= set(cli_complete("--n", words=[self.T]))
+        assert cli_complete("--no-i", words=[self.T]) == ["--no-info"]
+
+    def test_a_typed_prefix_still_finds_everything_it_names(self):
+        assert cli_complete("--s", words=[self.T])[0] == "--sensor"
+        assert {"--separator", "--squeeze", "--status-bar", "--subset-interactive",
+                "--save"} <= set(cli_complete("--s", words=[self.T]))
+
+    def test_a_single_dash_offers_the_short_options_only(self):
+        assert cli_complete("-", words=[self.T]) == ["-s", "-a", "-h", "-V"]
+
+    def test_every_option_is_in_exactly_one_group(self):
+        flat = [o for g in CLI_OPTION_GROUPS.values() for o in g]
+        assert len(flat) == len(set(flat)) and flat == CLI_OPTIONS
+
+    def test_every_option_can_still_be_reached(self):
+        """Hiding the negations must not make any option unreachable."""
+        for opt in CLI_OPTIONS:
+            if opt.startswith("--"):
+                assert opt in cli_complete(opt[:4] if not opt.startswith("--no-") else "--n",
+                                           words=[self.T]), opt
+
+
 class TestHelperCommand:
     def test_prints_candidates_one_per_line(self, in_plot_dir, capsys):
         assert main(["--", "", "plots/{sensor}/"]) == 0
@@ -96,7 +207,9 @@ class TestHelperCommand:
 
     def test_bash_prints_the_completion_script(self, capsys):
         assert main(["--bash"]) == 0
-        assert "complete -o nospace -F _juxt_completion juxt" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "complete -o nosort -o nospace -F _juxt_completion juxt" in out
+        assert "complete -o nospace -F _juxt_completion juxt" in out     # bash < 4.4 has no nosort
 
     def test_complete_words_flag(self, in_plot_dir, capsys):
         assert main(["--complete-words", "", "plot"]) == 0
@@ -686,3 +799,10 @@ class TestBashPassesTheWholeLine:
         '''
         yielded = [l for l in _run_bash(uneven_dir, script).split("\n") if l]
         assert yielded == ["juxt|m1", "juxt|m3"]
+
+
+@bash_required
+def test_bash_registers_the_completion_with_nosort(tmp_path):
+    out = subprocess.run([BASH, "-c", f'source "{COMPLETION_BASH}"; complete -p juxt'],
+                         text=True, capture_output=True, check=True).stdout
+    assert "-o nosort" in out and "-F _juxt_completion" in out

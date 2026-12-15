@@ -194,6 +194,8 @@ $ juxt "examples/sample_plots_nested/{sensor}/{overpass}/{date}_{source}.png" --
 L2  L3     # what exists under SMOS
 ```
 
+`--⇥` lists the pins of the template first, then the options in the groups of `juxt --help` (detection, remote, panels, grid, start view, output). Bash keeps that order instead of sorting it. The `--no-X` negations stay out of the list until you type `--n`, and a bare `-⇥` offers only the short options. `completion.order: alphabetical` in `~/.juxt/settings.yaml` brings back the single alphabetical list (see [configuration](docs/configuration.md#option-completion-order)).
+
 A pattern pin narrows the other placeholders' values the same way. `Tab` on a pattern itself keeps it as typed (closing the word) when it matches something, and does nothing when it matches nothing.
 
 Other parameters that are tab-completed:
