@@ -866,6 +866,59 @@ def _window_title(
     return f"juxt | {lead}{path}" + (f" {pins}" if pins else "")
 
 
+def _padded(rect: QRectF) -> QRectF:
+    """*rect* with its own size again as room on every side.
+
+    The scroll range follows the scene rect.  Zooming near an edge keeps the
+    point under the cursor only if the view can reach past the image, so the
+    scene is larger than the image and `_image_rect` says where the image is.
+    """
+    return rect.adjusted(-rect.width(), -rect.height(), rect.width(), rect.height())
+
+
+def _image_fits(view: QGraphicsView) -> bool:
+    """Does the whole image fit into the viewport at the current zoom?"""
+    rect, z, vp = view._image_rect(), view.transform().m11(), view.viewport()
+    return rect.width() * z <= vp.width() and rect.height() * z <= vp.height()
+
+
+def _settle(view: QGraphicsView, keep: QPointF | None = None) -> None:
+    """Centre the image when it fits the view, else on *keep* (the image centre by default).
+
+    A scene without room around the image was centred by Qt whenever it fitted.
+    With room that has to be said.
+    """
+    rect = view._image_rect()
+    if rect.isEmpty():
+        return
+    if keep is None or _image_fits(view):
+        view.centerOn(rect.center())
+    else:
+        view.centerOn(QPointF(min(max(keep.x(), rect.left()), rect.right()),
+                              min(max(keep.y(), rect.top()), rect.bottom())))
+
+
+def _zoom_at(view: QGraphicsView, factor: float, vp_pt: QPoint) -> None:
+    """Scale *view* by *factor*, keeping the image point under *vp_pt* in place.
+
+    Qt's own anchor follows the last mouse move rather than the wheel event, and
+    it is clamped by the scroll range.  This puts the scroll bars right after
+    scaling, which the room around the image (`_padded`) makes possible at any
+    edge or corner.
+    """
+    anchor = view.mapToScene(vp_pt)
+    old = view.transformationAnchor()
+    view.setTransformationAnchor(QGraphicsView.NoAnchor)
+    view.scale(factor, factor)
+    view.setTransformationAnchor(old)
+    moved = view.mapFromScene(anchor) - vp_pt
+    h, v = view.horizontalScrollBar(), view.verticalScrollBar()
+    h.setValue(h.value() + moved.x())
+    v.setValue(v.value() + moved.y())
+    if _image_fits(view):                                   # zoomed out: back to the middle
+        view.centerOn(view._image_rect().center())
+
+
 def _paint_crosshair(view: QGraphicsView, painter: QPainter, scene_pt: QPointF | None) -> None:
     """Draw a crosshair through *scene_pt* across the image shown in *view*.
 
@@ -877,7 +930,7 @@ def _paint_crosshair(view: QGraphicsView, painter: QPainter, scene_pt: QPointF |
     """
     if scene_pt is None:
         return
-    rect = view.sceneRect()
+    rect = view._image_rect()
     if rect.isEmpty() or not rect.contains(scene_pt):
         return
     img = view.mapFromScene(rect).boundingRect().intersected(view.viewport().rect())
@@ -944,11 +997,18 @@ class _CellView(QGraphicsView):
         self.setBackgroundBrush(QColor(_theme.current().canvas))
         self.viewport().update()
 
+    def _image_rect(self) -> QRectF:
+        """Where the image is in the scene (the scene rect has room around it)."""
+        return QRectF(self._item.pixmap().rect())
+
     def set_pixmap(self, pm: QPixmap):
+        resized = pm.size() != self._item.pixmap().size()
         self._item.setPixmap(pm)
-        self._scene.setSceneRect(QRectF(pm.rect()))
+        self._scene.setSceneRect(_padded(QRectF(pm.rect())))
         if self._fit is not None:
             getattr(self, f"fit_{self._fit}")()
+        elif resized:
+            _settle(self)
 
     def set_label(self, text: str):
         """Cells are reused as the visible window scrolls, so labels change."""
@@ -962,7 +1022,7 @@ class _CellView(QGraphicsView):
             self.viewport().update()
 
     def fit_image(self):
-        self.fitInView(self._scene.sceneRect(), Qt.KeepAspectRatio)
+        self.fitInView(self._image_rect(), Qt.KeepAspectRatio)
         self._fit = "image"
 
     def fit_height(self):
@@ -972,7 +1032,7 @@ class _CellView(QGraphicsView):
         self.resetTransform()
         self.scale(self.viewport().height() / pm.height(),
                    self.viewport().height() / pm.height())
-        self.centerOn(self._scene.sceneRect().center())
+        self.centerOn(self._image_rect().center())
         self._fit = "height"
 
     def fit_width(self):
@@ -982,17 +1042,21 @@ class _CellView(QGraphicsView):
         self.resetTransform()
         self.scale(self.viewport().width() / pm.width(),
                    self.viewport().width() / pm.width())
-        self.centerOn(self._scene.sceneRect().center())
+        self.centerOn(self._image_rect().center())
         self._fit = "width"
 
     def set_zoom(self, pct: float):
         self._fit = None
+        keep = self.mapToScene(self.viewport().rect().center())
         self.resetTransform()
         self.scale(pct / 100.0, pct / 100.0)
+        _settle(self, keep)
 
     def reset_zoom(self):
         self._fit = None
+        keep = self.mapToScene(self.viewport().rect().center())
         self.resetTransform()
+        _settle(self, keep)
 
     def fit_off(self):
         self._fit = None
@@ -1027,7 +1091,7 @@ class _CellView(QGraphicsView):
     def wheelEvent(self, event):
         if event.modifiers() & Qt.ControlModifier:
             factor = 1.15 ** (event.angleDelta().y() / 120)
-            self.scale(factor, factor)
+            _zoom_at(self, factor, event.position().toPoint())
             self._fit = None
             self.zoomed.emit(self.transform())
         else:
@@ -1488,12 +1552,14 @@ class ImageView(QGraphicsView):
         if pm:
             resized = pm.size() != self._item.pixmap().size()
             self._item.setPixmap(pm)
-            self._scene.setSceneRect(QRectF(pm.rect()))
+            self._scene.setSceneRect(_padded(QRectF(pm.rect())))
             # In fit mode an image of a different size is fitted afresh.  Same
             # size keeps the view as it is, so a pan along the fitted axis
             # survives flipping through congruent plots.
             if resized and self._fit is not None:
                 getattr(self, f"fit_{self._fit}")()
+            elif resized:
+                _settle(self)
         self.viewport().update()
         self.state_changed.emit()
 
@@ -4252,13 +4318,17 @@ class ImageView(QGraphicsView):
         self._refresh()
         self.config_changed.emit()
 
+    def _image_rect(self) -> QRectF:
+        """Where the image is in the scene (the scene rect has room around it)."""
+        return QRectF(self._item.pixmap().rect())
+
     # ── public ────────────────────────────────────────────────────────────────
 
     def fit_image(self):
         if self._grid_widget is not None:
             self._grid_widget.fit_image()
             return
-        self.fitInView(self._scene.sceneRect(), Qt.KeepAspectRatio)
+        self.fitInView(self._image_rect(), Qt.KeepAspectRatio)
         self._fit = "image"
 
     def fit_height(self):
@@ -4271,7 +4341,7 @@ class ImageView(QGraphicsView):
         factor = self.viewport().height() / pm.height()
         self.resetTransform()
         self.scale(factor, factor)
-        self.centerOn(self._scene.sceneRect().center())
+        self.centerOn(self._image_rect().center())
         self._fit = "height"
 
     def fit_width(self):
@@ -4284,7 +4354,7 @@ class ImageView(QGraphicsView):
         factor = self.viewport().width() / pm.width()
         self.resetTransform()
         self.scale(factor, factor)
-        self.centerOn(self._scene.sceneRect().center())
+        self.centerOn(self._image_rect().center())
         self._fit = "width"
 
     def fit_off(self):
@@ -4325,15 +4395,19 @@ class ImageView(QGraphicsView):
             self._grid_widget.reset_zoom()
             return
         self._fit = None
+        keep = self.mapToScene(self.viewport().rect().center())
         self.resetTransform()
+        _settle(self, keep)
 
     def set_zoom(self, pct: float):
         if self._grid_widget is not None:
             self._grid_widget.set_zoom(pct)
             return
         self._fit = None
+        keep = self.mapToScene(self.viewport().rect().center())
         self.resetTransform()
         self.scale(pct / 100.0, pct / 100.0)
+        _settle(self, keep)
 
     # ── Qt overrides ──────────────────────────────────────────────────────────
 
@@ -4593,7 +4667,7 @@ class ImageView(QGraphicsView):
         delta = event.angleDelta().y()
         if mods == Qt.ControlModifier:
             factor = 1.15 if delta > 0 else 1 / 1.15
-            self.scale(factor, factor)
+            _zoom_at(self, factor, event.position().toPoint())
             self._fit = None    # reset _fit state
         elif mods == Qt.ShiftModifier:
             v = self._v_axis()
