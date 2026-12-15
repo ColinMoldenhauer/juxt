@@ -1098,7 +1098,7 @@ def _paint_graphs(view: QGraphicsView, painter: QPainter, graphs, pending: list 
         tag(min(x, vp.width() - fm.horizontalAdvance(hint) - 10), below, hint, QColor(0, 0, 0, 200))
     elif readout is not None:
         g, (vx, vy) = readout
-        text = f"{g.name}  x={g.x.fmt(vx)}  y={g.y.fmt(vy)}"
+        text = g.readout_text(vx, vy)
         w, h = fm.horizontalAdvance(text) + 8, fm.height() + 2
         if at_cursor and hover is not None:
             x, y = hover.x() + 14, hover.y() + 16
@@ -5065,7 +5065,7 @@ class ImageView(QGraphicsView):
             return False
         g, (vx, vy) = r
         QApplication.clipboard().setText(f"{g.x.copy_text(vx)}\t{g.y.copy_text(vy)}")
-        self._flash(f"copied: x={g.x.fmt(vx)}  y={g.y.fmt(vy)}")
+        self._flash("copied: " + g.value_text(vx, vy))
         return True
 
     def _graph_command(self, verb: str, args: list[str], raw: list[str] | None = None):

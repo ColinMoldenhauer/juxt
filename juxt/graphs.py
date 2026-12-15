@@ -83,6 +83,19 @@ class Graph:
         fx, fy = self.frac(px, py)
         return self.x.to_data(fx), self.y.to_data(fy)
 
+    def value_text(self, vx: float, vy: float) -> str:
+        """`X=..  Y=..` for a graph with a data range, else the graph coordinates `x=..  y=..`."""
+        if not self.calibrated:
+            return f"x={self.x.to_graph(vx):.3f}  y={self.y.to_graph(vy):.3f}"
+        return f"X={self.x.fmt(vx)}  Y={self.y.fmt(vy)}"
+
+    def readout_text(self, vx: float, vy: float) -> str:
+        """The readout for the data point (*vx*, *vy*): name, data values, graph coordinates in brackets."""
+        text = f"{self.name}  {self.value_text(vx, vy)}"
+        if not self.calibrated:
+            return text
+        return f"{text}  (x={self.x.to_graph(vx):.3f}  y={self.y.to_graph(vy):.3f})"
+
     def pixel(self, vx: float, vy: float) -> tuple[float, float]:
         """Image point of the data value (*vx*, *vy*)."""
         fx, fy = self.x.to_graph(vx), self.y.to_graph(vy)

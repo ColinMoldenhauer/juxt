@@ -3,6 +3,8 @@ import math
 
 import pytest
 
+from juxt import graph_time
+
 from juxt.graphs import (Graph, GraphAxis, GraphSet, GraphStore, apply_range,
                          fmt_value)
 
@@ -221,3 +223,30 @@ def test_find_by_index_can_be_switched_off():
                                           ("lin", True), ("G1", False), ("g", False)])
 def test_is_range_token(tok, expected):
     assert is_range_token(tok) is expected
+
+
+class TestReadoutText:
+    def test_data_values_capitalised_with_graph_coordinates_after(self):
+        g = _graph(x=GraphAxis(0, 100), y=GraphAxis(0, 5))
+        px = g.p0[0] + 0.25 * (g.p1[0] - g.p0[0])
+        py = g.p0[1] + 0.5 * (g.p1[1] - g.p0[1])
+        assert g.readout_text(*g.data(px, py)) == "G1  X=25  Y=2.5  (x=0.250  y=0.500)"
+
+    def test_uncalibrated_shows_graph_coordinates_only(self):
+        g = _graph()
+        text = g.readout_text(0.25, 0.5)
+        assert text == "G1  x=0.250  y=0.500" and "X=" not in text
+
+    def test_log_axis_graph_coordinate_is_linear_in_decades(self):
+        g = _graph(x=GraphAxis(1, 100, log=True), y=GraphAxis(0, 1))
+        assert g.readout_text(10, 0.5) == "G1  X=10  Y=0.5  (x=0.500  y=0.500)"
+
+    def test_time_axis_shows_a_date(self):
+        lo, hi = graph_time.parse_datetime("2020-01-01")[0], graph_time.parse_datetime("2021-01-01")[0]
+        g = _graph(x=GraphAxis(lo, hi, time=True), y=GraphAxis(0, 1))
+        text = g.readout_text((lo + hi) / 2, 0.5)
+        assert "X=2020-07-" in text and "(x=0.500  y=0.500)" in text
+
+    def test_value_text_for_the_copy_message(self):
+        assert _graph(x=GraphAxis(0, 100), y=GraphAxis(0, 5)).value_text(25, 2.5) == "X=25  Y=2.5"
+        assert _graph().value_text(0.25, 0.5) == "x=0.250  y=0.500"
