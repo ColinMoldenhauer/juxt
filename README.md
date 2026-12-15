@@ -232,6 +232,7 @@ Some commands
 | `:pattern [LABEL] PATH` | change the template without restarting; with several templates, `LABEL` picks the one to edit or add |
 | `:crosshair [on\|off]` | crosshair through the cursor, in every grid pane (`Ctrl+Shift+X`) |
 | `:add-graph` | mark a plot area by two clicks, the (0,0) then the (1,1) corner (Enter takes the cursor position, Esc cancels) |
+| `:graph-detect` | Find the plot areas of the image and offer them as graphs (Enter adds them, 1-9 toggles one, Esc dismisses) |
 | `:graph-range [NAME] XMIN XMAX YMIN YMAX [xlog] [ylog]` | Set the data values at the corners; bare `:graph-range` opens a form |
 | `:graph-select [NAME]` / `:remove-graph [NAME]` | Select (bare: next) or remove a graph |
 | `:graph-share [on\|off]` | One set of graphs for the whole pattern (default) or one per image |

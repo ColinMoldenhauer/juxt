@@ -24,6 +24,7 @@ from PySide6.QtGui import (
     QCursor,
     QDesktopServices,
     QFontMetrics,
+    QImage,
     QKeyEvent,
     QPainter,
     QPen,
@@ -53,6 +54,7 @@ from PySide6.QtWidgets import (
 from . import __version__
 from . import theme as _theme
 from .fuzzy import fuzzy_filter, prefix_filter
+from .graph_detect import detect_graphs
 from .graphs import (
     GraphStore, apply_range, fmt_value, is_range_token, pattern_id, read_file,
     store_from_dict, store_to_dict, write_file,
@@ -539,6 +541,7 @@ _COMMANDS = [
     "fit-width",
     "fullscreen",
     "graph-copy",
+    "graph-detect",
     "graph-load",
     "graph-loupe",
     "graph-persist",
@@ -695,6 +698,7 @@ _COMMAND_HELP: dict[str, str] = {
     "add-graph":    "mark a plot area by two clicks, (0,0) then (1,1) corner, to read data values off it",
     "graph-range":  "set the data values of a graph  (XMIN XMAX YMIN YMAX [xlog] [ylog]; bare opens a form)",
     "graph-readout": "where the data values show: in the bottom left corner, or next to the cursor  (corner / cursor)",
+    "graph-detect": "find the plot areas of this image and offer them as graphs  (Enter adds, 1-9 toggles, Esc dismisses)",
     "graph-loupe":  "magnifier next to the cursor while placing a corner  (on / off)",
     "graph-save":   "save the graphs to a YAML file  (bare opens a file dialog); they are also kept per pattern automatically",
     "graph-load":   "replace the graphs by those of a YAML file  (bare opens a file dialog)",
@@ -907,7 +911,7 @@ def _window_title(
     return f"juxt | {lead}{path}" + (f" {pins}" if pins else "")
 
 
-_GRAPH_VERBS = {"add-graph", "graph-copy", "graph-load", "graph-loupe", "graph-persist",
+_GRAPH_VERBS = {"add-graph", "graph-copy", "graph-detect", "graph-load", "graph-loupe", "graph-persist",
                 "graph-range", "graph-readout", "graph-save", "graph-select", "graph-share",
                 "graph-show", "remove-graph"}
 
@@ -952,13 +956,15 @@ def _paint_loupe(view: QGraphicsView, painter: QPainter, pixmap: QPixmap, scene_
 
 def _paint_graphs(view: QGraphicsView, painter: QPainter, graphs, pending: list | None,
                   readout: tuple | None, hint: str | None, hover: QPoint | None,
-                  loupe: tuple | None, at_cursor: bool, highlight=None) -> None:
+                  loupe: tuple | None, at_cursor: bool, highlight=None,
+                  candidates: list | None = None) -> None:
     """Draw graph outlines, the corners placed so far, the loupe and the readout.
 
     *readout* is (graph, (x, y)) for the cursor position, or None; *hint* is a
     line of text for the cursor while a graph is being placed.  *loupe* is
     (pixmap, scene point) when the placement loupe is on.  The readout sits in
     the bottom left corner of the viewport, or next to the cursor if *at_cursor*.
+    *candidates* are the [l, t, r, b, on] rectangles :graph-detect offers.
     """
     accent = QColor(_theme.current().accent)
     painter.save()
@@ -972,6 +978,16 @@ def _paint_graphs(view: QGraphicsView, painter: QPainter, graphs, pending: list 
         painter.drawText(int(x + 4), int(y + 1 + fm.ascent()), text)
         return w, h
 
+    for i, (l, t, r, b, on) in enumerate(candidates or [], 1):
+        box = view.mapFromScene(QRectF(QPointF(l, t), QPointF(r, b))).boundingRect()
+        col = accent if on else QColor(120, 120, 120)
+        if on:
+            painter.fillRect(box, QColor(accent.red(), accent.green(), accent.blue(), 36))
+        painter.setBrush(Qt.NoBrush)
+        for pen in (QPen(QColor(255, 255, 255, 170), 3), QPen(col, 2, Qt.DashLine)):
+            painter.setPen(pen)
+            painter.drawRect(box)
+        tag(box.left(), box.top() + 2, f"{i}" + ("" if on else " off"), col)
     for g in (graphs.graphs if graphs else []):
         l, t, r, b = g.rect()
         box = view.mapFromScene(QRectF(QPointF(l, t), QPointF(r, b))).boundingRect()
@@ -1625,6 +1641,9 @@ class ImageView(QGraphicsView):
         self._graph_persist: bool = self._graphs_dir is not None
         self._graph_load_persisted()
         self._graph_pending: list[tuple[float, float]] | None = None
+        # Candidates of :graph-detect: [[l, t, r, b, on]] in scene pixels, for one image.
+        self._graph_cand: list[list] | None = None
+        self._graph_cand_key: tuple | None = None
         self._hover_pos: QPoint | None = None
 
         self._refresh()
@@ -4511,7 +4530,8 @@ class ImageView(QGraphicsView):
         """Is there anything of graphs to track or paint right now."""
         if self._grid_widget is not None:
             return False
-        return self._graph_pending is not None or (self._graph_show and bool(self._graph_set()))
+        return (self._graph_pending is not None or bool(self._graph_candidates())
+                or (self._graph_show and bool(self._graph_set())))
 
     def _graph_readout(self):
         """(graph, (x, y)) for the graph the cursor is over, or None.
@@ -4537,7 +4557,8 @@ class ImageView(QGraphicsView):
         readout = None if pending is not None or not self._graph_show else self._graph_readout()
         _paint_graphs(self, painter, self._graph_set() if self._graph_show else None, pending,
                       readout, hint, self._hover_pos, loupe, self._graph_readout_mode == "cursor",
-                      self._graph_cmd_target() if self._graph_show else None)
+                      self._graph_cmd_target() if self._graph_show else None,
+                      self._graph_candidates())
 
     # ── graph persistence ────────────────────────────────────────────────────
 
@@ -4721,6 +4742,93 @@ class ImageView(QGraphicsView):
             return True
         return False
 
+    def _graph_candidates(self) -> list[list] | None:
+        """The pending :graph-detect candidates, dropped once another image is on show."""
+        if self._graph_cand is not None and self._graph_cand_key != self._key():
+            self._graph_cand = None
+        return self._graph_cand
+
+    def _graph_grey(self) -> tuple[bytes, int, int]:
+        """The image on show as packed 8-bit grey, transparent pixels white."""
+        img = self._item.pixmap().toImage()
+        flat = QImage(img.size(), QImage.Format_RGB32)
+        flat.fill(Qt.white)
+        painter = QPainter(flat)
+        painter.drawImage(0, 0, img)
+        painter.end()
+        grey = flat.convertToFormat(QImage.Format_Grayscale8)
+        w, h, stride = grey.width(), grey.height(), grey.bytesPerLine()
+        data = bytes(grey.constBits())
+        if stride != w:                                    # rows are padded to 4 bytes
+            data = b"".join(data[y * stride:y * stride + w] for y in range(h))
+        return data, w, h
+
+    def _graph_detect(self):
+        if self._grid_widget is not None:
+            self._flash("graphs are not supported in grid view yet")
+            return
+        if self._item.pixmap().isNull():
+            self._flash("no image")
+            return
+        found = detect_graphs(*self._graph_grey())
+        gs = self._graph_set()
+        known = [g.rect() for g in gs.graphs] if gs else []
+        cand, skipped = [], 0
+        for r in found:
+            # Pixel i has its centre at i, juxt scene coordinates at i + 0.5.
+            box = [r.l + 0.5, r.t + 0.5, r.r + 0.5, r.b + 0.5]
+            if any(max(abs(a - b) for a, b in zip(box, k)) < 4 for k in known):
+                skipped += 1
+            else:
+                cand.append(box + [True])
+        self._graph_cand = cand or None
+        self._graph_cand_key = self._key()
+        self._graph_show = True
+        self.viewport().update()
+        if not cand:
+            self._flash("no new graph found" if skipped else "no graph found: :add-graph marks one by hand")
+            return
+        n = len(cand)
+        self._flash(f"{n} graph{'s' if n > 1 else ''} found{f' ({skipped} already marked)' if skipped else ''}: "
+                    f"Enter adds{' them' if n > 1 else ''}, {'1-%d toggles, ' % min(n, 9) if n > 1 else ''}"
+                    "Esc dismisses", 600000)
+
+    def _graph_cand_key_press(self, event) -> bool:
+        """Keys while :graph-detect candidates are offered; True when *event* was taken."""
+        cand = self._graph_candidates()
+        if not cand:
+            return False
+        k = event.key()
+        if k == Qt.Key_Escape:
+            self._graph_cand = None
+            self._flash("graph candidates dismissed")
+        elif k in (Qt.Key_Return, Qt.Key_Enter):
+            self._graph_accept_candidates()
+            return True
+        elif Qt.Key_1 <= k <= Qt.Key_9 and k - Qt.Key_1 < len(cand):
+            c = cand[k - Qt.Key_1]
+            c[4] = not c[4]
+            self._flash(f"graph candidate {k - Qt.Key_1 + 1} {'on' if c[4] else 'off'}", 600000)
+        else:
+            return False
+        self.viewport().update()
+        return True
+
+    def _graph_accept_candidates(self):
+        gs = self._graph_set(create=True)
+        added = []
+        for l, t, r, b, on in self._graph_cand or []:
+            if on:
+                added.append(gs.add((l, b), (r, t)).name)          # p0 is the (0,0) corner: bottom left
+        self._graph_cand = None
+        if not added:
+            self._flash("no candidate switched on")
+            self.viewport().update()
+            return
+        where = "every image of the pattern" if self._graphs.shared else "this image"
+        self._flash(f"added {', '.join(added)} for {where}; :graph-range sets the data values")
+        self._graph_changed()
+
     def _graph_copy(self) -> bool:
         r = self._graph_readout() if self._graph_show else None
         if r is None:
@@ -4733,6 +4841,9 @@ class ImageView(QGraphicsView):
     def _graph_command(self, verb: str, args: list[str], raw: list[str] | None = None):
         if verb == "add-graph":
             self.start_graph_placement()
+            return
+        if verb == "graph-detect":
+            self._graph_detect()
             return
         if verb in ("graph-share", "graph-show", "graph-loupe"):
             cur = {"graph-share": self._graphs.shared, "graph-show": self._graph_show,
@@ -4853,6 +4964,9 @@ class ImageView(QGraphicsView):
 
         if (self._graph_pending is not None and self._cmd is None and self._sel is None
                 and self._graph_place_key(event)):
+            return
+        if (self._graph_cand is not None and self._cmd is None and self._sel is None
+                and self._graph_cand_key_press(event)):
             return
 
         # Ctrl+C copies a sidebar text selection when there is one.  Checked

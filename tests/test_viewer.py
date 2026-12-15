@@ -4101,6 +4101,137 @@ class TestGraphReadout:
         assert (g.x.lo, g.x.hi, g.x.log, g.y.lo, g.y.hi, g.y.log) == (1, 1000, True, -5, 5, False)
 
 
+class TestGraphDetect:
+    """:graph-detect offers the plot areas of the image on show as graphs."""
+
+    PLOTS = ((60, 20, 460, 170), (60, 220, 460, 370))
+
+    def _pixmap(self, width=503, height=399, transparent=False):
+        """Two stacked plots (axis lines and ticks); an odd width exercises the row padding."""
+        from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
+
+        pm = QPixmap(width, height)
+        pm.fill(Qt.transparent if transparent else QColor(252, 252, 251))
+        painter = QPainter(pm)
+        painter.setPen(QPen(QColor(0, 0, 0), 2))                 # black: invisible on a black flatten
+        for l, t, r, b in self.PLOTS:
+            painter.drawLine(l, t, l, b)
+            painter.drawLine(l, b, r, b)
+            for x in range(l + 50, r, 50):
+                painter.drawLine(x, b + 2, x, b + 7)
+            for y in range(b - 40, t, -40):
+                painter.drawLine(l - 7, y, l - 2, y)
+        painter.end()
+        return pm
+
+    def _view(self, viewer_config, qtbot, pm):
+        from juxt.viewer import ImageView
+
+        v = ImageView(viewer_config, {(i, j): pm for i in range(2) for j in range(2)})
+        qtbot.addWidget(v)
+        v.resize(800, 600)
+        v.show()
+        return v
+
+    @pytest.fixture
+    def plot_view(self, viewer_config, qtbot):
+        return self._view(viewer_config, qtbot, self._pixmap())
+
+    def test_command_is_registered(self):
+        from juxt.viewer import _COMMAND_HELP, _COMMANDS
+
+        assert "graph-detect" in _COMMANDS and "graph-detect" in _COMMAND_HELP
+
+    def test_both_plots_are_offered_top_to_bottom(self, plot_view):
+        v = plot_view
+        v._cmd_execute("graph-detect")
+        cand = v._graph_cand
+        assert len(cand) == 2 and all(c[4] for c in cand)
+        for c, (l, t, r, b) in zip(cand, self.PLOTS):
+            assert c[:4] == pytest.approx([l, t, r, b], abs=2)
+        assert "2 graphs found" in v._flash_msg and not v._graph_set()
+        assert v._graph_active()
+
+    def test_enter_adds_them_as_graphs(self, plot_view, qtbot):
+        v = plot_view
+        v._cmd_execute("graph-detect")
+        qtbot.keyClick(v, Qt.Key_Return)
+        gs = v._graph_set()
+        assert [g.name for g in gs.graphs] == ["G1", "G2"]
+        l, t, r, b = self.PLOTS[0]
+        assert gs.graphs[0].p0 == pytest.approx((l, b), abs=2)     # the (0,0) corner is bottom left
+        assert gs.graphs[0].p1 == pytest.approx((r, t), abs=2)
+        assert v._graph_cand is None and "added G1, G2" in v._flash_msg
+
+    def test_digits_toggle_a_candidate(self, plot_view, qtbot):
+        v = plot_view
+        v._cmd_execute("graph-detect")
+        qtbot.keyClick(v, Qt.Key_2)
+        assert [c[4] for c in v._graph_cand] == [True, False]
+        qtbot.keyClick(v, Qt.Key_Return)
+        assert [g.name for g in v._graph_set().graphs] == ["G1"]
+        assert v._graph_set().graphs[0].p1 == pytest.approx((460, 20), abs=2)
+
+    def test_switching_everything_off_adds_nothing(self, plot_view, qtbot):
+        v = plot_view
+        v._cmd_execute("graph-detect")
+        qtbot.keyClick(v, Qt.Key_1)
+        qtbot.keyClick(v, Qt.Key_2)
+        qtbot.keyClick(v, Qt.Key_Return)
+        assert not v._graph_set() and "no candidate" in v._flash_msg
+
+    def test_escape_dismisses(self, plot_view, qtbot):
+        v = plot_view
+        v._cmd_execute("graph-detect")
+        qtbot.keyClick(v, Qt.Key_Escape)
+        assert v._graph_cand is None and not v._graph_set()
+
+    def test_a_graph_already_marked_is_not_offered_again(self, plot_view):
+        v = plot_view
+        l, t, r, b = self.PLOTS[0]
+        v._graph_set(create=True).add((l + 0.5, b + 0.5), (r + 0.5, t + 0.5))
+        v._cmd_execute("graph-detect")
+        assert len(v._graph_cand) == 1 and "1 already marked" in v._flash_msg
+        v._cmd_execute("graph-detect")                              # nothing new left after accepting
+        v._graph_accept_candidates()
+        v._cmd_execute("graph-detect")
+        assert v._graph_cand is None and "no new graph" in v._flash_msg
+
+    def test_a_blank_image_finds_nothing(self, image_view):
+        v = image_view
+        v._cmd_execute("graph-detect")
+        assert v._graph_cand is None and "no graph found" in v._flash_msg
+
+    def test_candidates_are_dropped_with_the_image(self, plot_view):
+        v = plot_view
+        v._cmd_execute("graph-detect")
+        v.pos[0] = 1
+        v._refresh()
+        assert v._graph_candidates() is None and not v._graph_active()
+
+    def test_a_transparent_background_counts_as_white(self, viewer_config, qtbot):
+        v = self._view(viewer_config, qtbot, self._pixmap(transparent=True))
+        v._cmd_execute("graph-detect")
+        assert len(v._graph_cand) == 2
+
+    def test_candidates_are_painted(self, plot_view):
+        v = plot_view
+        before = v.viewport().grab().toImage()
+        v._cmd_execute("graph-detect")
+        assert v.viewport().grab().toImage() != before
+        v._cmd_execute("graph-show off")
+        v._cmd_execute("graph-detect")                               # detecting shows the outlines again
+        assert v._graph_show
+
+    def test_grid_view_is_refused(self, plot_view):
+        v = plot_view
+        v._cmd_execute("grid sensor")
+        if v._grid_widget is None:
+            pytest.skip("grid view not available in this test environment")
+        v._cmd_execute("graph-detect")
+        assert "grid view" in v._flash_msg and v._graph_cand is None
+
+
 class TestGraphTargetHighlight:
     """The graph a typed :graph-range / :graph-select / :remove-graph would act on."""
 
