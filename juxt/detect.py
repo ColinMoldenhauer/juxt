@@ -909,6 +909,10 @@ def label_templates(templates: list[str]) -> list[str]:
     if len(templates) < 2:
         return [_label_segments(t)[-1].split('.')[0] for t in templates]
     parts = [_label_segments(t) for t in templates]
+    # A file extension all templates share carries no identity either
+    exts = {p[-1].rpartition('.')[1:] for p in parts}
+    if len(exts) == 1 and next(iter(exts))[0]:
+        parts = [p[:-1] + [p[-1].rpartition('.')[0]] for p in parts]
     n_min = min(len(p) for p in parts)
     head = 0
     while head < n_min - 1 and len({p[head] for p in parts}) == 1:
