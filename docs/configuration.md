@@ -349,6 +349,20 @@ These are defaults, not built-ins: the file is the whole truth, so an entry you 
 
 A name that is itself a shorthand — `{yyyy-mm-dd}`, `{yyyymmdd}` — is recognised without an entry. See [Navigation](navigation.md#placeholders-that-stand-for-a-known-value) for what this changes at the prompt.
 
+## Option completion order
+
+At the shell prompt, `juxt "plots/{sensor}/{band}.png" --<Tab>` offers the template's pins and juxt's own options. `~/.juxt/settings.yaml` sets how they are ordered:
+
+```yaml
+completion:
+  order: grouped          # grouped | alphabetical
+```
+
+- `grouped` (the default) lists the template's `--NAME` pins first, then the options in the groups of `juxt --help`: detection, remote, panels, grid, start view, output. The `--no-X` negations are left out until you type `--n`, and a bare `-` offers only the short options.
+- `alphabetical` lists every pin and option in one alphabetical list, negations and short options included.
+
+The setting only orders the options. Values, paths and axis names complete the same either way. A bad value is logged and `grouped` is used. Editing the file while juxt runs affects the shell prompt at once, since the helper re-reads it on every Tab.
+
 ## Navigation mode
 
 Set the default navigation mode in the config file. You can still change it at runtime with `:mode`.

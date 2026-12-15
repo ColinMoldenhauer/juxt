@@ -99,7 +99,10 @@ _juxt_completion() {
     ((${#COMPREPLY[@]} > 1)) || COMPREPLY+=("$word ")
 }
 
-complete -o nospace -F _juxt_completion juxt
+# nosort keeps the order the helper gives: axis pins first, then the options by
+# group.  bash older than 4.4 does not know it and lists alphabetically.
+complete -o nosort -o nospace -F _juxt_completion juxt 2>/dev/null ||
+    complete -o nospace -F _juxt_completion juxt
 
 # ble.sh takes the word apart before a compspec sees it: a {placeholder} is
 # read as a brace expansion, so the word juxt is asked to complete has lost its

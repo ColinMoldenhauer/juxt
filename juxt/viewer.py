@@ -61,7 +61,7 @@ from .complete import (
     normalize_template,
     pin_flag,
     placeholder_html,
-    reset_placeholder_shapes,
+    reset_completion_settings,
     sftp_listdir,
 )
 from .loader import MissingPixmap
@@ -5760,7 +5760,7 @@ class MainWindow(QMainWindow):
         self._refresh_info_panel()
         self._refresh_shortcut_panel()
         self._update_status()
-        reset_placeholder_shapes()  # {date} & friends may have been re-configured
+        reset_completion_settings()  # {date} & friends, or the option order, may have changed
         import juxt.detect as _detect
         _detect._MAX_VALS = settings.max_vals
         _detect._MAX_VALS_DISPLAY = settings.max_vals_display
