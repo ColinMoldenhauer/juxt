@@ -111,3 +111,15 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           JUXT_REQUIRE_TESSERACT: "1"
         run: pytest -v
+
+      # TEMPORARY: what tesseract reads on each platform
+      - name: OCR diagnostics
+        if: always() && runner.os != 'Linux' && matrix.python-version == '3.12'
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python tests/ocr_debug.py
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os != 'Linux' && matrix.python-version == '3.12'
+        with:
+          name: ocr-debug-${{ matrix.os }}
+          path: dbg_*.png

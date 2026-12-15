@@ -7,6 +7,7 @@ exercised on every platform.
 from __future__ import annotations
 
 import math
+import os
 import sys
 
 import pytest
@@ -127,7 +128,8 @@ class TestTesseractLookup:
     def test_found_on_path_and_not_found_without(self, tmp_path, monkeypatch):
         exe = fake_tesseract(tmp_path / "bin")
         monkeypatch.setenv("PATH", str(tmp_path / "bin"))
-        assert find_tesseract() is not None and exe.name in find_tesseract()
+        assert find_tesseract() is not None
+        assert os.path.basename(find_tesseract()).lower() == exe.name.lower()   # Windows adds .BAT in its own case
         (tmp_path / "empty").mkdir()
         monkeypatch.setenv("PATH", str(tmp_path / "empty"))
         assert find_tesseract() is None

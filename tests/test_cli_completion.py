@@ -801,8 +801,19 @@ class TestBashPassesTheWholeLine:
         assert yielded == ["juxt|m1", "juxt|m3"]
 
 
+def _bash_knows_nosort() -> bool:
+    """`complete -o nosort` needs bash 4.4 (macOS ships 3.2)."""
+    if BASH is None:
+        return False
+    out = subprocess.run([BASH, "-c", 'echo "${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"'],
+                         text=True, capture_output=True).stdout.split()
+    return len(out) == 2 and (int(out[0]), int(out[1])) >= (4, 4)
+
+
 @bash_required
-def test_bash_registers_the_completion_with_nosort(tmp_path):
+def test_bash_registers_the_completion(tmp_path):
+    """With nosort where bash knows it, without (alphabetical lists) on older bash."""
     out = subprocess.run([BASH, "-c", f'source "{COMPLETION_BASH}"; complete -p juxt'],
                          text=True, capture_output=True, check=True).stdout
-    assert "-o nosort" in out and "-F _juxt_completion" in out
+    assert "-F _juxt_completion" in out and "-o nospace" in out
+    assert ("-o nosort" in out) == _bash_knows_nosort()
