@@ -14,7 +14,7 @@ import subprocess
 
 import pytest
 from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontInfo, QPainter, QPen, QPixmap
 
 from juxt.graph_ocr import find_tesseract
 from juxt.viewer import _COMMAND_HELP, _COMMANDS, ImageView
@@ -33,15 +33,38 @@ def real_tesseract():
         pytest.skip("tesseract is not installed")
 
 
+FONT_FILES = (                                   # for platforms where Qt's offscreen plugin finds no font
+    os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", "arial.ttf"),
+    os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", "segoeui.ttf"),
+    "/System/Library/Fonts/Helvetica.ttc",
+    "/Library/Fonts/Arial.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+)
+
+
+def label_font() -> QFont:
+    """An 18 px font that really draws; a system font file is loaded if Qt has none."""
+    font = QFont()
+    font.setPixelSize(18)
+    if QFontInfo(font).family() and QFontInfo(font).pixelSize() > 0:
+        return font
+    for path in FONT_FILES:
+        if os.path.exists(path):
+            families = QFontDatabase.applicationFontFamilies(QFontDatabase.addApplicationFont(path))
+            if families:
+                font = QFont(families[0])
+                font.setPixelSize(18)
+                return font
+    pytest.skip("no font available to draw the tick labels")
+
+
 def render_plot(xticks, yticks, xlog=False, ylog=False, size=(900, 560), box=BOX):
     """A plot area with ticks and number labels; *xticks* is [(value, label)], ends included."""
     l, t, r, b = box
     pm = QPixmap(*size)
     pm.fill(QColor(255, 255, 255))
     p = QPainter(pm)
-    font = QFont()
-    font.setPixelSize(18)
-    p.setFont(font)
+    p.setFont(label_font())
     p.setPen(QPen(QColor(0, 0, 0), 2))
     p.drawLine(l, t, l, b)
     p.drawLine(l, b, r, b)

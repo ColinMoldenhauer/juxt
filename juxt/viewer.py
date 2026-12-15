@@ -4865,6 +4865,7 @@ class ImageView(QGraphicsView):
         if exe is None:
             self._flash("tesseract not found on PATH: it reads the tick labels (install it, then retry)")
             return
+        grey, gw, gh = self._graph_grey()
         flat = self._graph_flat().convertToFormat(QImage.Format_Grayscale8)
 
         def strip(box, scale):
@@ -4883,7 +4884,7 @@ class ImageView(QGraphicsView):
             return bytes(data)
 
         try:
-            rd = read_axes(exe, g.rect(), (flat.width(), flat.height()), strip)
+            rd = read_axes(exe, g.rect(), (gw, gh), grey, strip)
         except OcrError as e:
             self._flash(str(e))
             return

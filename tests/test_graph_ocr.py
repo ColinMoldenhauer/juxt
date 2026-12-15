@@ -14,7 +14,7 @@ import pytest
 
 from juxt import graph_ocr
 from juxt.graph_ocr import (OcrError, fit_axis, find_tesseract, ocr_words, parse_number,
-                            parse_tsv)
+                            parse_tsv, trim_bottom_ticks, trim_left_ticks)
 
 HEADER = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext"
 
@@ -156,3 +156,39 @@ class TestOcrWords:
     def test_a_missing_program_is_reported(self, tmp_path):
         with pytest.raises(OcrError, match="could not run"):
             ocr_words(str(tmp_path / "no-such-tesseract"), self.png(), 0, 0, 1)
+
+
+class TestTrimTicks:
+    """The tick marks next to the labels are cut off the strip, so they do not stick to the digits."""
+
+    W, H = 200, 120
+
+    def image(self, ink):
+        grey = bytearray([255]) * (self.W * self.H)
+        for x0, y0, x1, y1 in ink:
+            for y in range(y0, y1):
+                for x in range(x0, x1):
+                    grey[y * self.W + x] = 0
+        return bytes(grey)
+
+    def test_left_ticks_are_cut_at_the_gap_before_the_label(self):
+        # ticks 8 px long at x 92..99, a 4 px gap, then a label block at x 60..87
+        grey = self.image([(92, y, 100, y + 2) for y in (20, 60, 100)] + [(60, 56, 88, 66)])
+        assert trim_left_ticks(grey, self.W, (0, 10, 100, 110), (10, 110)) == 91
+
+    def test_left_strip_without_ticks_is_unchanged(self):
+        grey = self.image([(60, 56, 88, 66)])
+        assert trim_left_ticks(grey, self.W, (0, 10, 100, 110), (10, 110)) == 100
+
+    def test_left_ink_that_never_ends_is_not_a_tick(self):
+        grey = self.image([(30, y, 100, y + 2) for y in (20, 60, 100)])       # 70 px: a line, not a tick
+        assert trim_left_ticks(grey, self.W, (0, 10, 100, 110), (10, 110)) == 100
+
+    def test_bottom_ticks_are_cut_at_the_gap_before_the_label(self):
+        # ticks 8 px long at y 20..27 (right below the axis line), a 4 px gap, then labels at y 32..44
+        grey = self.image([(x, 20, x + 2, 28) for x in (30, 90, 150)] + [(26, 32, 36, 44)])
+        assert trim_bottom_ticks(grey, self.W, (0, 20, 200, 80), (20, 180)) == 28
+
+    def test_bottom_strip_without_ticks_is_unchanged(self):
+        grey = self.image([(26, 34, 36, 46)])
+        assert trim_bottom_ticks(grey, self.W, (0, 20, 200, 80), (20, 180)) == 20

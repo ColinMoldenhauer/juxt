@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +24,8 @@ PAD = 12                      # white margin around a strip, in upscaled pixels 
 MIN_CONF = 40                 # words below this tesseract confidence are ignored
 WHITELIST = "0123456789.-+eE"
 TIMEOUT = 30                  # seconds per tesseract run
+INK = 48                      # grey levels off the background that count as ink
+MAX_TICK = 25                 # longest tick mark that is cut off, in pixels
 
 _MINUS = str.maketrans({"−": "-", "‒": "-", "–": "-", "—": "-"})
 _NUMBER = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?")
@@ -164,6 +167,49 @@ def fit_axis(points: list[tuple[float, float]], min_points: int = 3) -> AxisFit 
     return best
 
 
+def _background(grey: bytes, w: int, box: tuple[int, int, int, int]) -> int:
+    x0, y0, x1, y1 = box
+    return Counter(grey[y * w + x] for y in range(y0, y1, 3) for x in range(x0, x1, 3)).most_common(1)[0][0]
+
+
+def trim_left_ticks(grey: bytes, w: int, box: tuple[int, int, int, int], rows: tuple[int, int]) -> int:
+    """Right edge of the strip *box* with the tick marks beside the plot area cut off.
+
+    A tick starts right at the axis line and ends in a blank column before the
+    label.  Left in, it sticks to the digits and spoils the reading.  The box is
+    unchanged (its right edge is returned) when no ink touches the axis line.
+    *rows* limits the check to the rows of the plot area.
+    """
+    x0, _, x1, _ = box
+    bg, (ra, rb) = _background(grey, w, box), rows
+
+    def ink(x):
+        return any(abs(grey[y * w + x] - bg) > INK for y in range(ra, rb))
+
+    if x1 - x0 < 4 or not (ink(x1 - 1) or ink(x1 - 2)):
+        return x1
+    x = x1 - 1
+    while x >= x0 and ink(x) and x1 - x <= MAX_TICK:
+        x -= 1
+    return x if x >= x0 and x1 - x <= MAX_TICK and x - x0 >= 4 else x1
+
+
+def trim_bottom_ticks(grey: bytes, w: int, box: tuple[int, int, int, int], cols: tuple[int, int]) -> int:
+    """Top edge of the strip *box* with the tick marks below the plot area cut off (see `trim_left_ticks`)."""
+    _, y0, _, y1 = box
+    bg, (ca, cb) = _background(grey, w, box), cols
+
+    def ink(y):
+        return any(abs(grey[y * w + x] - bg) > INK for x in range(ca, cb))
+
+    if y1 - y0 < 4 or not (ink(y0) or ink(y0 + 1)):
+        return y0
+    y = y0
+    while y < y1 and ink(y) and y - y0 <= MAX_TICK:
+        y += 1
+    return y if y < y1 and y - y0 <= MAX_TICK and y1 - y >= 4 else y0
+
+
 @dataclass
 class Reading:
     """What the labels of one plot area say; an axis is None where nothing fit."""
@@ -174,12 +220,14 @@ class Reading:
     y_labels: int       # numbers found along the left edge
 
 
-def read_axes(exe: str, rect: tuple[float, float, float, float], size: tuple[int, int],
+def read_axes(exe: str, rect: tuple[float, float, float, float], size: tuple[int, int], grey: bytes,
               strip: Callable[[tuple[int, int, int, int], int], bytes]) -> Reading:
     """Read the tick labels around the plot area *rect* = (left, top, right, bottom).
 
-    *strip(box, scale)* returns the part *box* = (x0, y0, x1, y1) of the image
-    enlarged by *scale* and padded with `PAD` white pixels, as PNG bytes.
+    *grey* is the image as packed 8-bit grey of *size* = (width, height), used to
+    find the tick marks.  *strip(box, scale)* returns the part *box* = (x0, y0,
+    x1, y1) of the image enlarged by *scale* and padded with `PAD` white pixels,
+    as PNG bytes.
     """
     l, t, r, b = rect
     width, height = size
@@ -190,9 +238,13 @@ def read_axes(exe: str, rect: tuple[float, float, float, float], size: tuple[int
     y0, y1 = max(0, int(t) - 10), min(height, int(b) + 10)
     x1 = int(l) - 2
     left_box = (max(0, x1 - 400), y0, x1, y1)
+    if left_box[2] - left_box[0] >= 8 and left_box[3] - left_box[1] >= 8:
+        left_box = (*left_box[:2], trim_left_ticks(grey, width, left_box, (max(0, int(t)), min(height, int(b)))), left_box[3])
     bx0, bx1 = max(0, int(l) - 30), min(width, int(r) + 30)
     by0 = int(b) + 2
     bottom_box = (bx0, by0, bx1, min(height, by0 + max(40, int(0.1 * height))))
+    if bottom_box[2] - bottom_box[0] >= 8 and bottom_box[3] - bottom_box[1] >= 8:
+        bottom_box = (bx0, trim_bottom_ticks(grey, width, bottom_box, (int(l) + 2, int(r) - 1)), bx1, bottom_box[3])
 
     for box, along in ((bottom_box, 0), (left_box, 1)):
         if box[2] - box[0] < 8 or box[3] - box[1] < 8:
