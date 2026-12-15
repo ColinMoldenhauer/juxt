@@ -46,7 +46,7 @@ PATH                        directory to scan or YAML config file
 
 ### Listing axes without opening a window
 
-`--list-axes` runs the same discovery as a normal launch but only prints the result: the resolved template, then one line per axis with its value count and every value. It works with any `PATH` form (directory, template, wildcard, remote, YAML) and with `--NAME VALUE` pins, never asks for axis names, and needs no display.
+`--list-axes` runs the same discovery as a normal launch but only prints the result: the resolved template, then one line per axis with its value count and every value, and the number of images in the cube. It works with any `PATH` form (directory, template, wildcard, remote, YAML) and with `--NAME VALUE` pins, never asks for axis names, and needs no display.
 
 ```bash
 $ juxt "plots/{overpass}/{sensor}_{date}.png" --list-axes
@@ -55,7 +55,11 @@ template: plots/{overpass}/{sensor}_{date}.png
 overpass (2):  AM  PM
 sensor (3):    ASCAT  SMAP  SMOS
 date (2):      2024-03-15  2024-03-16
+
+images: 12  (2 x 3 x 2)
 ```
+
+The count is the number of positions in the cube (the product of the axis sizes), so a combination without a file is counted too; with several templates it is the sum over the templates, each counting only the axes it uses, and is listed per template.
 
 Only the listing goes to stdout; errors and the SSH password prompt go elsewhere, so the output is safe to pipe. Axes with a single value are listed too (`--squeeze` does not apply).
 
@@ -264,6 +268,8 @@ template (2):  snapshot  median
 date (2):      2015-07-15  2016-01-15   (only: snapshot)
 pol (3):       H  V  solver   (only: snapshot)
 band (2):      L  X
+
+images: 14  (snapshot 12, median 2)
 ```
 
 **An axis the current template does not use is inert**, not missing: every position along it resolves to that

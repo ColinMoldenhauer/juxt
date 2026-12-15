@@ -275,6 +275,25 @@ class TestListAxes:
         assert lines[0] == "template: p/{a}_{longer}.png"
         assert lines[2] == "a (2):        x  y"
         assert lines[3] == "longer (25):  " + "  ".join(values)
+        assert lines[-2:] == ["", "images: 50  (2 x 25)"]
+
+    def test_image_count_of_a_single_axis_has_no_factors(self):
+        from juxt.__main__ import _format_axes
+        from juxt.config import Config
+
+        cfg = Config(template="p/{a}.png", axes={"a": ["x", "y", "z"]}, keys={})
+        assert _format_axes(cfg).splitlines()[-1] == "images: 3"
+
+    def test_image_count_of_several_templates_is_per_template(self):
+        from juxt.__main__ import _format_axes
+        from juxt.config import Config
+
+        cfg = Config(template="out/snap/{date}/{band}.png",
+                     axes={"template": ["snap", "median"], "date": ["d1", "d2", "d3"], "band": ["L", "X"]},
+                     keys={}, templates={"snap": "out/snap/{date}/{band}.png", "median": "out/median/{band}.png"},
+                     template_axis="template")
+        assert cfg.image_counts() == {"snap": 6, "median": 2} and cfg.image_count == 8
+        assert _format_axes(cfg).splitlines()[-1] == "images: 8  (snap 6, median 2)"
 
     def test_format_without_axes_is_just_the_template(self):
         from juxt.__main__ import _format_axes

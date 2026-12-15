@@ -45,6 +45,7 @@ from .config import (
     _auto_keys,
     dump_config,
     load_config,
+    template_placeholders,
 )
 from .detect import (
     _axes_from_local_template,
@@ -811,8 +812,19 @@ def _discover_with_busy(fn, ask_password, *, app_icon, screen, interrupted,
     return outcome[0]
 
 
+def _image_line(config: Config) -> str:
+    """`images: 12  (2 x 3 x 2)`, or per template when there are several."""
+    counts = config.image_counts()
+    if config.templates:
+        return f"images: {sum(counts.values())}  ({', '.join(f'{k} {n}' for k, n in counts.items())})"
+    used = template_placeholders(config.template)
+    sizes = [len(values) for name, values in config.axes.items() if name in used]
+    factors = f"  ({' x '.join(map(str, sizes))})" if len(sizes) > 1 else ""
+    return f"images: {config.image_count}{factors}"
+
+
 def _format_axes(config: Config) -> str:
-    """The resolved template(s) followed by one line per axis, listing every value.
+    """The resolved template(s) followed by one line per axis, listing every value, and the image count.
 
     With several templates each axis also says which of them use it, unless
     every one does: that is what tells an axis that is inert for some template
@@ -835,7 +847,7 @@ def _format_axes(config: Config) -> str:
             f"{label.ljust(width)}  {'  '.join(values)}{notes[name]}"
             for label, (name, values) in zip(labels, config.axes.items())
         ]
-        return "\n".join(lines)
+        return "\n".join(lines + ["", _image_line(config)])
     lines = [f"template: {config.template}"]
     if config.axes:
         lines.append("")
@@ -843,6 +855,7 @@ def _format_axes(config: Config) -> str:
             f"{label.ljust(width)}  {'  '.join(values)}"
             for label, values in zip(labels, config.axes.values())
         ]
+        lines += ["", _image_line(config)]
     return "\n".join(lines)
 
 
