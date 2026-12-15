@@ -84,6 +84,18 @@ Triggered by `:`. Type a command and press Enter to execute; Escape or Backspace
 | `:fit-off` | Stop fitting; keep the current zoom |
 | `:zoom N` | Set zoom to N% (e.g. `:zoom 50`, `:zoom 200`) |
 | `:crosshair [on\|off]` | Toggle (bare `:crosshair` + Enter) or set a crosshair through the cursor, projected into every grid pane (Ctrl+Shift+X) |
+| `:graph-add` | Mark a plot area by two clicks, the (0,0) then the (1,1) corner (Enter takes the cursor position, Esc cancels) |
+| `:graph-detect [no-ocr]` | Find the plot areas of the image and offer them as graphs (Enter adds them and reads their data range with `tesseract` if it is installed, 1-9 toggles one, Esc dismisses; `no-ocr` skips the reading) |
+| `:graph-autorange [G1] [numeric\|time]` | Read the data range of every graph (or of the one named) from the numbers and dates at its ticks (needs `tesseract` on PATH); upright or rotated labels, linear, log and time axes |
+| `:graph-range [NAME] XMIN XMAX YMIN YMAX [xlog] [ylog] [xtime] [ytime]` | Set the data values at the corners (a date like `2020-03-01` or `Jan 2020` makes a time axis); bare `:graph-range` opens a form |
+| `:graph-select [NAME]` / `:remove-graph [NAME]` | Select (bare: next) or remove a graph |
+| `:graph-share [on\|off]` | One set of graphs for the whole pattern (default) or one per image |
+| `:graph-outline [on\|off]` / `:graph-labels [on\|off]` | Draw the graph rectangles in the figure, and name them (both off by default) |
+| `:graph-copy` | Copy the values under the cursor (also middle-click) |
+| `:graph-clear [all]` | Remove the graphs of this image (or pattern); `all` removes those of every image |
+| `:graph-coord-loc [corner\|cursor\|on\|off]` / `:graph-loupe [on\|off]` | Where the values show (bottom left corner, at the cursor, or hidden); magnifier while placing a corner |
+| `:graph-save [PATH]` / `:graph-load [PATH]` | Write the graphs to a YAML file, or replace them by those of one (bare: file dialog) |
+| `:graph-persist [on\|off]` | Keep the graphs per pattern in `~/.juxt/graphs` between sessions (default on) |
 | `:fullscreen` | Toggle fullscreen |
 | `:mode tap\|seek\|pin` | Switch navigation mode |
 | `:switch-last` | Toggle between current and previous position (same as Spacebar) |

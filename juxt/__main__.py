@@ -75,7 +75,7 @@ from .loader import (
     set_threads,
 )
 from . import theme
-from .settings import load_settings
+from .settings import GRAPHS_DIR, load_settings
 from .startup import StartupDialog
 from .viewer import MainWindow
 
@@ -1245,6 +1245,7 @@ def main():
         show_status_bar=args.status_bar,
         show_keys=args.keys,
         theme=settings.theme,
+        graphs_dir=GRAPHS_DIR,
     )
     window.move(_startup_screen.geometry().topLeft())
     window.showMaximized()

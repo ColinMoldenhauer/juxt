@@ -12,6 +12,7 @@ from .theme import parse_theme_setting
 log = logging.getLogger(__name__)
 
 SETTINGS_PATH = Path.home() / ".juxt" / "settings.yaml"
+GRAPHS_DIR = SETTINGS_PATH.parent / "graphs"   # graphs read off plots, per pattern
 
 # ── highlight format ──────────────────────────────────────────────────────────
 

@@ -965,3 +965,43 @@ class PatternSubsetDialog(QDialog):
     def _choose(self, choice: str) -> None:
         self.choice = choice
         self.accept()
+
+
+class GraphRangeDialog(QDialog):
+    """Enter the data values at a graph's axis ends, and whether the axes are log.
+
+    After ``exec()``, :meth:`tokens` holds the input in the form
+    `graphs.apply_range` takes.  Tab moves between the fields, Enter accepts.
+    """
+
+    def __init__(self, graph, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setWindowTitle(f"Graph {graph.name}: data values")
+        self.setModal(True)
+        self.setStyleSheet(_STYLE.substitute(vars(_theme.current())))
+        grid = QGridLayout(self)
+        grid.addWidget(QLabel("(0, 0) corner = min, (1, 1) corner = max"), 0, 0, 1, 4)
+        self._edits: list[QLineEdit] = []
+        self._logs: list[QCheckBox] = []
+        for row, (name, ax) in enumerate((("x", graph.x), ("y", graph.y)), start=1):
+            grid.addWidget(QLabel(name), row, 0)
+            for col, v in enumerate((ax.lo, ax.hi), start=1):
+                edit = QLineEdit(ax.edit_text(v))
+                edit.setMinimumWidth(90)
+                self._edits.append(edit)
+                grid.addWidget(edit, row, col)
+            log = QCheckBox("log")
+            log.setChecked(ax.log)
+            self._logs.append(log)
+            grid.addWidget(log, row, 3)
+        self._edits[0].selectAll()
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        grid.addWidget(buttons, 3, 0, 1, 4)
+
+    def tokens(self) -> list[str]:
+        out = [e.text().strip() for e in self._edits]
+        flags = ["xlog" if self._logs[0].isChecked() else "", "ylog" if self._logs[1].isChecked() else ""]
+        # `lin` first resets both scales, then the flags set the log ones.
+        return ["lin"] + [t for t in out if t] + [f for f in flags if f]
