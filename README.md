@@ -236,6 +236,7 @@ Some commands
 | `:graph-select [NAME]` / `:remove-graph [NAME]` | Select (bare: next) or remove a graph |
 | `:graph-share [on\|off]` | One set of graphs for the whole pattern (default) or one per image |
 | `:graph-show [on\|off]` / `:graph-copy` | Show or hide outlines and readout; copy the values under the cursor (also middle-click) |
+| `:graph-readout [corner\|cursor]` / `:graph-loupe [on\|off]` | Where the values show (bottom left corner, or at the cursor); magnifier while placing a corner |
 | `:fullscreen` | toggle fullscreen |
 | `:version` | show the juxt version (`juxt --version` from the shell) |
 | `:mode tap\|seek\|pin` | switch navigation mode |

@@ -3906,7 +3906,7 @@ class TestGraphReadout:
     def test_commands_are_listed_and_helped(self):
         from juxt.viewer import _CMD_ARGS, _COMMAND_HELP, _COMMANDS, _GRAPH_VERBS
 
-        for verb in _GRAPH_VERBS | {"remove-graph"}:
+        for verb in _GRAPH_VERBS:
             assert verb in _COMMAND_HELP, verb
         assert _GRAPH_VERBS <= set(_COMMANDS) and "remove-graph" in _CMD_ARGS
         assert _CMD_ARGS["graph-share"] == ["on", "off"]
@@ -3961,18 +3961,19 @@ class TestGraphReadout:
         self._place(v)
         v._cmd_execute("graph-range 0 100 1e-3 10 ylog")
         self._hover(v, 50, 50)               # the centre of the plot area
-        g, (x, y), inside = v._graph_readout()
-        assert inside and x == pytest.approx(50, abs=1.5) and y == pytest.approx(0.1, rel=0.2)
+        g, (x, y) = v._graph_readout()
+        assert x == pytest.approx(50, abs=1.5) and y == pytest.approx(0.1, rel=0.2)
         self._hover(v, 10, 90)               # the (0, 0) corner
-        _, (x, y), _ = v._graph_readout()
+        _, (x, y) = v._graph_readout()
         assert x == pytest.approx(0, abs=1.5) and y == pytest.approx(1e-3, rel=0.2)
 
-    def test_outside_the_area_extrapolates_the_selected_graph(self, image_view):
+    def test_nothing_is_read_outside_the_graph_area(self, image_view):
         v = image_view
         self._place(v)
+        self._hover(v, 50, 50)
+        assert v._graph_readout() is not None
         self._hover(v, 95, 50)
-        g, (x, _), inside = v._graph_readout()
-        assert not inside and x > 1.0
+        assert v._graph_readout() is None
 
     def test_readout_is_none_off_the_image_or_without_graphs(self, image_view):
         v = image_view
@@ -4041,6 +4042,41 @@ class TestGraphReadout:
         self._click(v, 50, 50, Qt.MouseButton.MiddleButton)
         x, y = QApplication.clipboard().text().split("\t")
         assert float(x) == pytest.approx(50, abs=1.5) and float(y) == pytest.approx(50, abs=1.5)
+
+    def test_readout_goes_to_the_corner_unless_told_otherwise(self, image_view):
+        v = image_view
+        assert v._graph_readout_mode == "corner"
+        v._cmd_execute("graph-readout cursor")
+        assert v._graph_readout_mode == "cursor"
+        v._cmd_execute("graph-readout")          # bare: toggle
+        assert v._graph_readout_mode == "corner"
+        v._cmd_execute("graph-readout middle")
+        assert v._graph_readout_mode == "corner" and "invalid" in v._flash_msg
+
+    def test_loupe_toggles(self, image_view):
+        v = image_view
+        assert v._graph_loupe is True
+        v._cmd_execute("graph-loupe off")
+        assert v._graph_loupe is False
+        v._cmd_execute("graph-loupe")
+        assert v._graph_loupe is True
+
+    @pytest.mark.parametrize("mode", ["corner", "cursor"])
+    @pytest.mark.parametrize("loupe", ["on", "off"])
+    def test_painting_does_not_fail(self, image_view, mode, loupe):
+        """Render the view while placing and while reading, in every combination."""
+        v = image_view
+        v._cmd_execute(f"graph-readout {mode}")
+        v._cmd_execute(f"graph-loupe {loupe}")
+        v._cmd_execute("add-graph")
+        self._hover(v, 5, 5)                     # the loupe reaches past the image edge
+        assert not v.grab().isNull()
+        self._click(v, 10, 90)
+        self._hover(v, 95, 95)
+        assert not v.grab().isNull()
+        self._click(v, 90, 10)
+        self._hover(v, 50, 50)
+        assert v._graph_readout() is not None and not v.grab().isNull()
 
     def test_hide_stops_tracking_and_painting(self, image_view):
         v = image_view

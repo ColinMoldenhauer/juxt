@@ -48,9 +48,9 @@ These bindings work identically regardless of which mode is active.
 
 ### Reading values off a plot
 
-For a static plot, `:add-graph` turns the cursor position into data coordinates. Click the (0,0) corner of the plot area (its bottom-left, or wherever the origin of the axes is), then the (1,1) corner. The area is outlined and the readout next to the cursor shows graph coordinates from 0 to 1. `:graph-range XMIN XMAX YMIN YMAX` (or a bare `:graph-range`, which opens a small form) gives the corners data values, so the readout shows data coordinates; add `xlog` and/or `ylog` for log axes. Outside an area the selected graph is extrapolated and marked `(outside)`. Middle-click or `:graph-copy` copies the values.
+For a static plot, `:add-graph` turns the cursor position into data coordinates. Click the (0,0) corner of the plot area (its bottom-left, or wherever the origin of the axes is), then the (1,1) corner. A magnifier next to the cursor shows the pixels around it with a cross on the centre one, so a corner can be placed to the pixel (`:graph-loupe off` hides it). The area is outlined, and while the cursor is over it a box in the bottom left corner of the viewport shows graph coordinates from 0 to 1; `:graph-readout cursor` moves the box next to the cursor, and a bare `:graph-readout` switches back and forth. `:graph-range XMIN XMAX YMIN YMAX` (or a bare `:graph-range`, which opens a small form) gives the corners data values, so the readout shows data coordinates; add `xlog` and/or `ylog` for log axes. Outside every area nothing is shown. Middle-click or `:graph-copy` copies the values.
 
-A figure with subplots gets one graph per subplot: run `:add-graph` again and cycle the selected one with `:graph-select`. Graphs are shared by every image of a template (`:graph-share on`, the default), so one calibration serves a whole sweep; `:graph-share off` keeps them per image for plots whose axes differ. Graphs are not saved, and not yet shown in grid view.
+A figure with subplots gets one graph per subplot: run `:add-graph` again and cycle the selected one with `:graph-select`. The graph under the cursor is the one read; `:graph-range` and `:remove-graph` act on the selected one (the newest, until you select another) or on the one named, e.g. `:graph-range G1 0 10 0 5`. Graphs are shared by every image of a template (`:graph-share on`, the default), so one calibration serves a whole sweep; `:graph-share off` keeps them per image for plots whose axes differ. Graphs are not saved, and not yet shown in grid view.
 
 ### Other
 
@@ -191,6 +191,7 @@ Press `:` to open command mode. The status bar shows your input and a [fuzzy-fil
 | `:graph-select [NAME]` / `:remove-graph [NAME]` | Select (bare: next) or remove a graph |
 | `:graph-share [on\|off]` | One set of graphs for the whole pattern (default) or one per image |
 | `:graph-show [on\|off]` / `:graph-copy` | Show or hide outlines and readout; copy the values under the cursor (also middle-click) |
+| `:graph-readout [corner\|cursor]` / `:graph-loupe [on\|off]` | Where the values show (bottom left corner, or at the cursor); magnifier while placing a corner |
 | `:fullscreen` | Toggle fullscreen |
 | `:mode tap` | Switch to tap mode |
 | `:mode seek` | Switch to seek mode |

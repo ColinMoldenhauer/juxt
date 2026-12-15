@@ -536,7 +536,9 @@ _COMMANDS = [
     "fit-width",
     "fullscreen",
     "graph-copy",
+    "graph-loupe",
     "graph-range",
+    "graph-readout",
     "graph-select",
     "graph-share",
     "graph-show",
@@ -585,6 +587,8 @@ _CMD_ARGS: dict[str, list[str]] = {
     "change-key": [],
     "crosshair": ["on", "off"],
     "dim-missing": ["on", "off"],
+    "graph-loupe": ["on", "off"],
+    "graph-readout": ["corner", "cursor"],
     "graph-range": [],   # free text: XMIN XMAX YMIN YMAX [xlog] [ylog]
     "graph-select": [],  # free text: graph name
     "graph-share": ["on", "off"],
@@ -623,8 +627,8 @@ _FREE_TEXT_ARGS = {"change-key", "graph-range", "graph-select", "pattern", "remo
 
 # Commands whose argument is optional: Enter on the bare name runs it without
 # one (a toggle), while a space still moves on to the argument options.
-_BARE_ON_ENTER = {"crosshair", "graph-range", "graph-select", "graph-share", "graph-show",
-                  "remove-graph"}
+_BARE_ON_ENTER = {"crosshair", "graph-loupe", "graph-range", "graph-readout", "graph-select",
+                  "graph-share", "graph-show", "remove-graph"}
 
 _SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
@@ -680,6 +684,8 @@ _COMMAND_HELP: dict[str, str] = {
     "crosshair":    "toggle a crosshair through the cursor, across every grid pane  (on / off to set)",
     "add-graph":    "mark a plot area by two clicks, (0,0) then (1,1) corner, to read data values off it",
     "graph-range":  "set the data values of a graph  (XMIN XMAX YMIN YMAX [xlog] [ylog]; bare opens a form)",
+    "graph-readout": "where the data values show: in the bottom left corner, or next to the cursor  (corner / cursor)",
+    "graph-loupe":  "magnifier next to the cursor while placing a corner  (on / off)",
     "graph-select": "select a graph by name, or the next one",
     "graph-share":  "use the same graphs for every image of the pattern  (on / off; on by default)",
     "graph-show":   "show or hide the graph outlines and the value readout  (on / off)",
@@ -888,16 +894,54 @@ def _window_title(
     return f"juxt | {lead}{path}" + (f" {pins}" if pins else "")
 
 
-_GRAPH_VERBS = {"add-graph", "graph-copy", "graph-range", "graph-select", "graph-share",
-                "graph-show", "remove-graph"}
+_GRAPH_VERBS = {"add-graph", "graph-copy", "graph-loupe", "graph-range", "graph-readout",
+                "graph-select", "graph-share", "graph-show", "remove-graph"}
+
+_LOUPE_ZOOM = 6      # magnification of the placement loupe
+_LOUPE_PIXELS = 21   # image pixels it shows across (odd: one is the centre)
+
+
+def _paint_loupe(view: QGraphicsView, painter: QPainter, pixmap: QPixmap, scene_pt: QPointF,
+                 hover: QPoint) -> QRectF:
+    """Draw a magnified patch of *pixmap* around *scene_pt* next to the cursor.
+
+    The centre pixel is marked by a cross, so a corner can be placed to the
+    pixel.  Returns the box it took, to put a hint next to it.
+    """
+    n, z = _LOUPE_PIXELS, _LOUPE_ZOOM
+    size = n * z
+    cx, cy = math.floor(scene_pt.x()), math.floor(scene_pt.y())
+    patch = pixmap.copy(cx - n // 2, cy - n // 2, n, n).scaled(
+        size, size, Qt.IgnoreAspectRatio, Qt.FastTransformation)
+    vw, vh = view.viewport().width(), view.viewport().height()
+    x, y = hover.x() + 22, hover.y() - 22 - size
+    if x + size > vw:
+        x = hover.x() - 22 - size
+    if y < 0:
+        y = hover.y() + 22
+    box = QRectF(x, y, size, size)
+    painter.fillRect(box, QColor(255, 255, 255))
+    painter.drawPixmap(int(x), int(y), patch)
+    mid = n // 2 * z + z / 2
+    for pen in (QPen(QColor(255, 255, 255, 190), 3), QPen(QColor(0, 0, 0, 230), 1)):
+        painter.setPen(pen)
+        painter.drawLine(QPointF(x + mid, y), QPointF(x + mid, y + size))
+        painter.drawLine(QPointF(x, y + mid), QPointF(x + size, y + mid))
+    painter.setPen(QPen(QColor(0, 0, 0, 230), 1))
+    painter.setBrush(Qt.NoBrush)
+    painter.drawRect(box.adjusted(0, 0, -1, -1))
+    return box
 
 
 def _paint_graphs(view: QGraphicsView, painter: QPainter, graphs, pending: list | None,
-                  readout: tuple | None, hint: str | None, hover: QPoint | None) -> None:
-    """Draw graph outlines, the corners placed so far, and the value readout.
+                  readout: tuple | None, hint: str | None, hover: QPoint | None,
+                  loupe: tuple | None, at_cursor: bool) -> None:
+    """Draw graph outlines, the corners placed so far, the loupe and the readout.
 
-    *readout* is (graph, (x, y), inside) for the cursor position, or None;
-    *hint* is a line of text to show next to the cursor while placing.
+    *readout* is (graph, (x, y)) for the cursor position, or None; *hint* is a
+    line of text for the cursor while a graph is being placed.  *loupe* is
+    (pixmap, scene point) when the placement loupe is on.  The readout sits in
+    the bottom left corner of the viewport, or next to the cursor if *at_cursor*.
     """
     accent = QColor(_theme.current().accent)
     painter.save()
@@ -932,20 +976,30 @@ def _paint_graphs(view: QGraphicsView, painter: QPainter, graphs, pending: list 
         painter.drawLine(v.x() - 6, v.y(), v.x() + 6, v.y())
         painter.drawLine(v.x(), v.y() - 6, v.x(), v.y() + 6)
 
-    text = hint
-    if text is None and readout is not None:
-        g, (vx, vy), inside = readout
-        text = f"{g.name}  x={fmt_value(vx)}  y={fmt_value(vy)}" + ("" if inside else "  (outside)")
-    if text and hover is not None:
-        w = fm.horizontalAdvance(text) + 8
-        x, y = hover.x() + 14, hover.y() + 16
-        if x + w > view.viewport().width():
-            x = hover.x() - 14 - w
-        if y + fm.height() + 2 > view.viewport().height():
-            y = hover.y() - 16 - fm.height()
+    vp = view.viewport().rect()
+    if hint and hover is not None:
+        below = hover.y() + 16
+        if loupe is not None:
+            box = _paint_loupe(view, painter, *loupe, hover)
+            below = box.bottom() + 2 if box.top() < hover.y() else box.top() - fm.height() - 4
+            x = box.left()
+        else:
+            x = hover.x() + 14
+        tag(min(x, vp.width() - fm.horizontalAdvance(hint) - 10), below, hint, QColor(0, 0, 0, 200))
+    elif readout is not None:
+        g, (vx, vy) = readout
+        text = f"{g.name}  x={fmt_value(vx)}  y={fmt_value(vy)}"
+        w, h = fm.horizontalAdvance(text) + 8, fm.height() + 2
+        if at_cursor and hover is not None:
+            x, y = hover.x() + 14, hover.y() + 16
+            if x + w > vp.width():
+                x = hover.x() - 14 - w
+            if y + h > vp.height():
+                y = hover.y() - 16 - h
+        else:
+            x, y = 8, vp.height() - h - 8
         tag(x, y, text, QColor(0, 0, 0, 200))
     painter.restore()
-
 
 
 def _paint_crosshair(view: QGraphicsView, painter: QPainter, scene_pt: QPointF | None) -> None:
@@ -1542,6 +1596,8 @@ class ImageView(QGraphicsView):
         # holds the corners clicked so far while one is being placed.
         self._graphs = GraphStore()
         self._graph_show: bool = True
+        self._graph_loupe: bool = True
+        self._graph_readout_mode: str = "corner"   # or "cursor"
         self._graph_pending: list[tuple[float, float]] | None = None
         self._hover_pos: QPoint | None = None
 
@@ -4431,31 +4487,29 @@ class ImageView(QGraphicsView):
         return self._graph_pending is not None or (self._graph_show and bool(self._graph_set()))
 
     def _graph_readout(self):
-        """(graph, (x, y), inside) under the cursor, or None.
+        """(graph, (x, y)) for the graph the cursor is over, or None.
 
-        A graph whose area holds the cursor wins; outside every area the
-        selected graph is extrapolated, so a point just past an axis end reads.
+        Nothing is read outside every graph area.
         """
         gs = self._graph_set()
         if not gs or self._hover_pos is None:
             return None
         pt = self.mapToScene(self._hover_pos)
-        if not self.sceneRect().contains(pt):
-            return None
         g = gs.hit(pt.x(), pt.y())
-        inside = g is not None
-        g = g or gs.current()
-        return g, g.data(pt.x(), pt.y()), inside
+        return None if g is None else (g, g.data(pt.x(), pt.y()))
 
     def _paint_graphs(self, painter: QPainter):
         pending = self._graph_pending
-        hint = None
+        hint = loupe = None
         if pending is not None:
             hint = "click the (0,0) corner" if not pending else "click the (1,1) corner"
-        _paint_graphs(self, painter, self._graph_set() if self._graph_show else None,
-                      pending,
-                      None if pending is not None or not self._graph_show else self._graph_readout(),
-                      hint, self._hover_pos)
+            if self._graph_loupe and self._hover_pos is not None:
+                pt = self.mapToScene(self._hover_pos)
+                if self.sceneRect().contains(pt):
+                    loupe = (self._item.pixmap(), pt)
+        readout = None if pending is not None or not self._graph_show else self._graph_readout()
+        _paint_graphs(self, painter, self._graph_set() if self._graph_show else None, pending,
+                      readout, hint, self._hover_pos, loupe, self._graph_readout_mode == "cursor")
 
     def start_graph_placement(self):
         if self._grid_widget is not None:
@@ -4512,7 +4566,7 @@ class ImageView(QGraphicsView):
         r = self._graph_readout() if self._graph_show else None
         if r is None:
             return False
-        _, (vx, vy), _ = r
+        _, (vx, vy) = r
         QApplication.clipboard().setText(f"{vx:.6g}\t{vy:.6g}")
         self._flash(f"copied: x={fmt_value(vx)}  y={fmt_value(vy)}")
         return True
@@ -4521,8 +4575,9 @@ class ImageView(QGraphicsView):
         if verb == "add-graph":
             self.start_graph_placement()
             return
-        if verb in ("graph-share", "graph-show"):
-            cur = self._graphs.shared if verb == "graph-share" else self._graph_show
+        if verb in ("graph-share", "graph-show", "graph-loupe"):
+            cur = {"graph-share": self._graphs.shared, "graph-show": self._graph_show,
+                   "graph-loupe": self._graph_loupe}[verb]
             if not args:
                 on = not cur
             elif args[0] in ("on", "off"):
@@ -4532,10 +4587,25 @@ class ImageView(QGraphicsView):
                 return
             if verb == "graph-share":
                 self._graphs.set_shared(on, self._graph_label(), self._key())
+            elif verb == "graph-loupe":
+                self._graph_loupe = on
             else:
                 self._graph_show = on
             self.viewport().update()
             self._flash(f"{verb} {'on' if on else 'off'}")
+            return
+        if verb == "graph-readout":
+            modes = ("corner", "cursor")
+            if not args:
+                mode = modes[1 - modes.index(self._graph_readout_mode)]
+            elif args[0] in modes:
+                mode = args[0]
+            else:
+                self._flash(f"invalid argument: {args[0]!r}  (corner / cursor)")
+                return
+            self._graph_readout_mode = mode
+            self.viewport().update()
+            self._flash(f"graph readout: {mode}")
             return
         if verb == "graph-copy":
             if not self._graph_copy():
