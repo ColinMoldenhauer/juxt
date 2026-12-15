@@ -2006,6 +2006,64 @@ class TestImageContextMenu:
         assert QApplication.clipboard().text() == "fake/B_d1.png"
 
 
+class TestGridPaneFromTheKeyboard:
+    """Switch the focused grid pane without the mouse (:grid-pane, Ctrl+Tab)."""
+
+    @pytest.fixture
+    def grid(self, image_view):
+        image_view._enter_grid(0, None, (1, 2))                 # two panes: A and B
+        return image_view
+
+    def test_next_and_prev_wrap_round(self, grid):
+        assert grid._grid_focus == 0
+        grid._cmd_execute("grid-pane next")
+        assert grid._grid_focus == 1 and "pane 2/2" in grid._flash_msg
+        grid._cmd_execute("grid-pane next")
+        assert grid._grid_focus == 0                              # wraps
+        grid._cmd_execute("grid-pane prev")
+        assert grid._grid_focus == 1
+
+    def test_bare_command_is_next(self, grid):
+        grid._cmd_execute("grid-pane")
+        assert grid._grid_focus == 1
+
+    def test_a_number_counts_from_one(self, grid):
+        grid._cmd_execute("grid-pane 2")
+        assert grid._grid_focus == 1
+        grid._cmd_execute("grid-pane 1")
+        assert grid._grid_focus == 0
+
+    def test_a_bad_pane_is_reported(self, grid):
+        for bad in ("0", "3", "left"):
+            grid._cmd_execute(f"grid-pane {bad}")
+            assert grid._grid_focus == 0 and "invalid pane" in grid._flash_msg
+
+    def test_the_axis_position_follows_the_pane(self, grid):
+        grid._cmd_execute("grid-pane 2")
+        assert grid.pos[grid._grid_axis] == grid._grid_slots[1]
+
+    def test_needs_a_grid(self, image_view):
+        image_view._cmd_execute("grid-pane next")
+        assert "needs a grid" in image_view._flash_msg
+
+    def test_ctrl_tab_and_ctrl_shift_tab(self, grid, qtbot):
+        qtbot.keyClick(grid, Qt.Key.Key_Tab, Qt.KeyboardModifier.ControlModifier)
+        assert grid._grid_focus == 1
+        qtbot.keyClick(grid, Qt.Key.Key_Backtab, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+        assert grid._grid_focus == 0
+        qtbot.keyClick(grid, Qt.Key.Key_Tab, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+        assert grid._grid_focus == 1                              # Shift on Tab goes back too (0 wraps to 1)
+
+    def test_ctrl_tab_without_a_grid_does_nothing(self, image_view, qtbot):
+        before = list(image_view.pos)
+        qtbot.keyClick(image_view, Qt.Key.Key_Tab, Qt.KeyboardModifier.ControlModifier)
+        assert image_view.pos == before
+
+    def test_the_command_is_registered(self):
+        from juxt.viewer import _BARE_ON_ENTER, _COMMAND_HELP, _COMMANDS
+        assert "grid-pane" in _COMMANDS and "grid-pane" in _COMMAND_HELP and "grid-pane" in _BARE_ON_ENTER
+
+
 class TestCopyPathShortcut:
     def test_default_binding_is_wired(self):
         from juxt.settings import _DEFAULT_KEYBINDINGS

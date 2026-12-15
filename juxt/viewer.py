@@ -561,6 +561,7 @@ _COMMANDS = [
     "grid-dialog",
     "grid-layout",
     "grid-off",
+    "grid-pane",
     "grid-sharex",
     "grid-sharey",
     "info",
@@ -617,6 +618,7 @@ _CMD_ARGS: dict[str, list[str]] = {
     "graph-share": ["on", "off"],
     "grid": [],
     "grid-layout": [],
+    "grid-pane": ["next", "prev"],  # or a pane number
     "grid-sharex": ["on", "off"],
     "grid-sharey": ["on", "off"],
     "mode": ["tap", "seek", "pin"],
@@ -637,6 +639,7 @@ _CMD_ARGS: dict[str, list[str]] = {
 # does not match any listed option.
 _ARG_FORMATS: dict[str, str] = {
     "grid-layout": "NxM  (rows x columns, e.g. 2x3)",
+    "grid-pane": "next | prev | N  (pane number)",
 }
 
 # Commands whose argument is free-text — preserve case when the user types it.
@@ -651,7 +654,7 @@ _FREE_TEXT_ARGS = {"change-key", "graph-autorange", "graph-load", "graph-range",
 # one (a toggle), while a space still moves on to the argument options.
 _BARE_ON_ENTER = {"crosshair", "graph-autorange", "graph-clear", "graph-detect", "graph-labels", "graph-load", "graph-loupe",
                   "graph-outline", "graph-persist", "graph-range", "graph-coord-loc", "graph-save",
-                  "graph-select", "graph-share", "remove-graph"}
+                  "graph-select", "graph-share", "grid-pane", "remove-graph"}
 
 _SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
@@ -733,6 +736,7 @@ _COMMAND_HELP: dict[str, str] = {
     "grid-dialog":  "open the point-and-click grid builder  (Ctrl+Shift+G)",
     "grid-layout":  "change the grid layout without exiting  (e.g. grid-layout 2x3)",
     "grid-off":     "leave grid view and return to the single image  (same as ungrid)",
+    "grid-pane":    "focus the next or previous grid pane, or pane N  (Ctrl+Tab / Ctrl+Shift+Tab)",
     "grid-sharex":  "toggle or set synchronized horizontal pan/zoom  (on / off)",
     "grid-sharey":  "toggle or set synchronized vertical pan/zoom  (on / off)",
     "info":         "toggle the info sidebar",
@@ -1817,6 +1821,26 @@ class ImageView(QGraphicsView):
             self._grid_slots[self._grid_slots.index(cur)] = self._grid_slots[f]
         self._grid_slots[f] = cur
 
+    def _grid_pane_command(self, args: list[str]):
+        """`:grid-pane [next|prev|N]`: move the focused pane from the keyboard (N counts from 1)."""
+        n = len(self._grid_slots) if self._grid_widget is not None else 0
+        if n < 2:
+            self._flash("grid-pane needs a grid with at least two panes")
+            return
+        arg = args[0].lower() if args else "next"
+        if arg in ("next", "n"):
+            slot = (self._grid_focus + 1) % n
+        elif arg in ("prev", "previous", "p"):
+            slot = (self._grid_focus - 1) % n
+        elif arg.isdigit() and 1 <= int(arg) <= n:
+            slot = int(arg) - 1
+        else:
+            self._flash(f"invalid pane: {args[0]!r}  (next, prev or 1-{n})")
+            return
+        self._grid_set_focus(slot)
+        value = self.axis_values[self._grid_axis][self._grid_slots[slot]]
+        self._flash(f"pane {slot + 1}/{n}  ({value})")
+
     def _grid_set_focus(self, slot: int):
         """Make *slot* the pane the grid axis acts on (click-to-focus)."""
         if self._grid_widget is None or not (0 <= slot < len(self._grid_slots)):
@@ -2735,6 +2759,8 @@ class ImageView(QGraphicsView):
             else:
                 self._exit_grid()
                 self._flash("grid off")
+        elif verb == "grid-pane":
+            self._grid_pane_command(args)
         elif verb == "grid-layout":
             if not args:
                 self._flash("usage: grid-layout NxM  (e.g. grid-layout 2x3)")
@@ -5347,6 +5373,13 @@ class ImageView(QGraphicsView):
             win = self.window()
             if win.isFullScreen():
                 self._toggle_fullscreen()
+            return
+
+        # Ctrl+Tab / Ctrl+Shift+Tab move the focused grid pane
+        if (k in (Qt.Key_Tab, Qt.Key_Backtab) and mods & Qt.ControlModifier and self._grid_widget is not None
+                and self._cmd is None):
+            back = k == Qt.Key_Backtab or bool(mods & Qt.ShiftModifier)
+            self._grid_pane_command(["prev" if back else "next"])
             return
 
         # Mode-specific letter handling

@@ -253,6 +253,7 @@ Some commands
 | `:keys` | toggle the shortcut sidebar (`Ctrl+Shift+K`) |
 | `:grid-dialog` | open the grid builder dialogue (`Ctrl+Shift+G`) |
 | `:grid-layout NxM` | change grid layout without exiting |
+| `:grid-pane [next\|prev\|N]` | focus another grid pane from the keyboard (also Ctrl+Tab / Ctrl+Shift+Tab) |
 | `:grid-off` / `:ungrid` | return to single-image view |
 | `:grid-sharex` / `:grid-sharey` | toggle synchronized pan/zoom |
 | `:subset-interactive` | add or remove values of every axis in a checklist |
