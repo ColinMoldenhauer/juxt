@@ -15,6 +15,7 @@ S=dev/axes_extraction/axes_dev.py
 python $S --list                                   # scenarios, which extractors are installed
 python $S ~/data/juxt_axes_extraction/run1         # everything, 2 variants per scenario
 python $S OUT --scenarios single grid subplots --repeats 5 --algos runs runs-ticks
+python $S OUT --ink-thr 0.3                       # fixed contrast threshold, no faint-line retry
 python $S OUT --neutral                            # find lines in unsaturated ink only
 python $S --scenarios boxes subplots --repeats 1 --show   # browse in a window, no files (OUT optional)
 python $S OUT --real ~/plots_annotated             # add your own annotated images
@@ -55,6 +56,12 @@ not count) beside the left or the bottom edge, on either side.  It removes legen
 frames, text boxes and tables, the things that are rectangles but not graphs.
 `purepy-ticks` does the same on `bytes` (strided slices and one regex), no numpy.
 
+**Contrast levels.** A line counts as ink when it differs from the background by more than
+a threshold.  Black spines are far above 0.3, but light grey ones are not (a `#cccbc2`
+spine on `#fcfcfb` is 0.19).  By default the levels 0.3, 0.2, 0.12, 0.07 are tried from
+strong to faint and the first level that yields a graph (after the tick filter for
+`-ticks`) wins, so strong-line figures behave as before.  `--ink-thr X` fixes one level.
+
 **Size limit.** Candidates smaller than `--min-frac` (default 1/6) of the image width or
 height are dropped (`--min-frac 0` switches it off, `0.25` is the stricter setting).  On
 the synthetic set 1/6 and 1/4 score the same, since every real graph is larger than 0.26
@@ -76,7 +83,7 @@ the limit cuts false positives from 12 to 9 at no loss of recall.  An absolute f
 ## Scenarios (`scenarios.py`)
 
 single, single-open (L-shaped spines), inward (ticks inside, all four sides), grid
-(dense major+minor gridlines), subplots (2x2), touching (3 stacked axes sharing borders),
+(dense major+minor gridlines), subplots (2x2), faint (despined stacked panels, light grey spines and gridlines), touching (3 stacked axes sharing borders),
 joint (scatter + marginal histograms), imshow-cbar (image filling the axes + colorbar),
 clutter (axhline/axvline, steps, bars, big legend box, text box), boxes (graph next to
 framed text/table, not graphs), dark (light lines on dark background), loglog (minor
@@ -107,17 +114,17 @@ the centre of the first pixel is 0; juxt's scene coordinates are +0.5, handled f
 
 Images without annotation are run through all algorithms but not scored.
 
-## Findings (synthetic, 3 variants per scenario, `--min-frac` 1/6, 2026-12-15)
+## Findings (synthetic, 3 variants per scenario (81 graphs), `--min-frac` 1/6, 2026-12-15)
 
 | | precision | recall | F1 | hit2 | ms/img |
 |---|---|---|---|---|---|
-| `purepy` (stdlib) | 0.86 | 0.79 | 0.82 | 0.76 | 4 |
-| **`purepy-ticks`** (stdlib) | 0.94 | 0.79 | **0.86** | 0.76 | 4 |
-| `runs` | 0.86 | 0.76 | 0.81 | 0.76 | 16 |
-| `runs-ticks` | 0.95 | 0.76 | 0.84 | 0.76 | 16 |
-| `morph-ticks` | 0.95 | 0.76 | 0.84 | 0.76 | 23 |
-| `hough-ticks` | 0.94 | 0.64 | 0.76 | 0.64 | 9 |
-| `lsd-ticks` | 0.87 | 0.64 | 0.74 | 0.55 | 14 |
+| `purepy` (stdlib) | 0.87 | 0.80 | 0.83 | 0.78 | 5 |
+| **`purepy-ticks`** (stdlib) | 0.94 | 0.80 | **0.87** | 0.78 | 5 |
+| `runs` | 0.88 | 0.78 | 0.82 | 0.78 | 21 |
+| `runs-ticks` | 0.95 | 0.78 | 0.86 | 0.78 | 21 |
+| `morph-ticks` | 0.95 | 0.78 | 0.86 | 0.78 | 28 |
+| `hough-ticks` | 0.95 | 0.67 | 0.78 | 0.67 | 13 |
+| `lsd-ticks` | 0.89 | 0.67 | 0.76 | 0.57 | 25 |
 
 - The stdlib extractor is as accurate as the numpy one and 4x faster (no float ink map, the work is a few regexes on bytes).
 - The simple run-based extraction matches morphology and beats Hough and LSD in
@@ -135,6 +142,9 @@ Images without annotation are run through all algorithms but not scored.
   line run past the corner.  `assemble` lets a line overshoot by up to ~12 px when no
   other line crosses in between (so a gridline just above the real spine is not taken
   for it).  Found on a custom image; the synthetic set had no such case.
+- Light grey spines (the `faint` scenario, modelled on a real despined two-panel time
+  series figure) were missed by every extractor but LSD with the fixed 0.3 threshold;
+  the contrast levels above fix that.
 - Not yet covered: rotated or scanned figures, non-matplotlib styles (ggplot,
   Excel), axes without ticks, open-spine subplots with shared limits.  That is what
   real examples are for.

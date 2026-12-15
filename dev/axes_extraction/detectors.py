@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import importlib.util
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -49,6 +49,8 @@ class Rect:
 @dataclass
 class Params:
     ink_thr: float = 0.3         # difference to the background that counts as ink
+    auto: bool = True            # try `levels` from strong to faint lines, first one with a graph wins
+    levels: tuple = (0.3, 0.2, 0.12, 0.07)
     min_len: int = 0             # shortest line (px); 0 = 8% of the short image side
     max_thick: int = 7           # thickest line (px); wider bands are image content
     corner_tol: float = 4.0      # how far a line end may miss the corner (px)
@@ -448,7 +450,17 @@ def algorithms() -> list[str]:
 
 
 def detect(name: str, rgb: np.ndarray, p: Params | None = None) -> list[Rect]:
+    """Graphs in *rgb*.  Light grey spines need a lower ink threshold than black ones,
+    so with `Params.auto` the contrast levels are tried from strong to faint."""
     p = p or Params()
+    for thr in (p.levels if p.auto else (p.ink_thr,)):
+        rects = _detect_at(name, rgb, replace(p, ink_thr=thr, tick_thr=0.5 * thr))
+        if rects:
+            return rects
+    return []
+
+
+def _detect_at(name: str, rgb: np.ndarray, p: Params) -> list[Rect]:
     base, ticks = name.removesuffix("-ticks"), name.endswith("-ticks")
     shape = rgb.shape[:2]
     if base == "purepy":

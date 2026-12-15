@@ -139,6 +139,7 @@ def main(argv=None) -> int:
     ap.add_argument("--no-refine", action="store_true", help="integer line positions, no sub-pixel refinement")
     ap.add_argument("--min-ticks", type=int, default=3)
     ap.add_argument("--min-frac", type=float, default=1 / 6, help="smallest graph side as share of the image side (0 = off)")
+    ap.add_argument("--ink-thr", type=float, help="fixed contrast threshold (0..1) instead of trying faint lines too")
     ap.add_argument("--neutral", action="store_true", help="find lines in unsaturated ink only")
     ap.add_argument("--no-overlays", action="store_true")
     ap.add_argument("--show", action="store_true", help="open a window to browse the results (OUT then optional)")
@@ -164,7 +165,8 @@ def main(argv=None) -> int:
     cases = [] if a.no_synthetic or a.image else scenarios.synthetic(a.scenarios, a.repeats, a.seed)
     if a.real or a.image:
         cases += scenarios.real((a.real or []) + (a.image or []))
-    params = detectors.Params(refine=not a.no_refine, min_ticks=a.min_ticks, neutral=a.neutral, min_frac=a.min_frac)
+    params = detectors.Params(refine=not a.no_refine, min_ticks=a.min_ticks, neutral=a.neutral, min_frac=a.min_frac,
+                              **({"ink_thr": a.ink_thr, "auto": False} if a.ink_thr else {}))
 
     write = a.out is not None
     if write:

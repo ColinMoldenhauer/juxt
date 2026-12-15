@@ -127,6 +127,28 @@ def subplots(rng):
     return _raster(fig, list(axs.flat))
 
 
+def faint(rng):
+    """Despined stacked panels, light grey spines and gridlines on an off-white ground."""
+    ground, spine = "#fcfcfb", "#cccbc2"
+    fig = _fig(*_size(rng, (8, 10), (4.5, 6)), 100)
+    fig.set_facecolor(ground)
+    axs = fig.subplots(2, 1, sharex=True, gridspec_kw={"height_ratios": [3, 1.3], "hspace": 0.12})
+    for ax in axs:
+        ax.set_facecolor(ground)
+        ax.plot(*_wiggle(rng), lw=1.2)
+        ax.grid(color="#e4e4e0", lw=0.8)
+        ax.set_axisbelow(True)
+        ax.spines[["top", "right"]].set_visible(False)
+        for side in ("left", "bottom"):
+            ax.spines[side].set_color(spine)
+            ax.spines[side].set_linewidth(1.5)
+        ax.tick_params(color=spine)
+    axs[1].set_xlabel("time [d]")
+    axs[0].set_ylabel("value")
+    fig.tight_layout()
+    return _raster(fig, list(axs))
+
+
 def touching(rng):
     """Shared borders (hspace=0): the left spines merge into one long line."""
     fig = _fig(5.5, 6.5, 100)
@@ -262,7 +284,7 @@ def jpeg_noise(rng):
 
 SCENARIOS = {
     "single": single, "single-open": single_open, "inward": inward, "grid": grid,
-    "subplots": subplots, "touching": touching, "joint": joint, "imshow-cbar": imshow_cbar,
+    "subplots": subplots, "faint": faint, "touching": touching, "joint": joint, "imshow-cbar": imshow_cbar,
     "clutter": clutter, "boxes": boxes, "dark": dark, "loglog": loglog, "inset": inset,
     "twin": twin, "lowres": lowres, "hidpi": hidpi, "jpeg-noise": jpeg_noise,
 }
