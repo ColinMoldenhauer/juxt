@@ -226,6 +226,7 @@ Press `:` to open command mode. The status bar shows your input and a [fuzzy-fil
 | `:grid AXIS VAL … NxM` | Values and explicit layout combined |
 | `:grid-dialog` | Open the grid builder dialogue (same as `Ctrl+Shift+G`) |
 | `:grid-layout NxM` | Change the layout of the current grid without exiting (e.g. `:grid-layout 1x3`) |
+| `:grid-pane [next\|prev\|N]` | Focus the next or previous grid pane, or pane N (from 1); the keyboard version of clicking a pane. Also Ctrl+Tab and Ctrl+Shift+Tab |
 | `:grid-off` / `:ungrid` | Return to single-image view |
 | `:grid-sharex [on\|off]` | Toggle or set synchronized horizontal pan/zoom across cells (default: on) |
 | `:grid-sharey [on\|off]` | Toggle or set synchronized vertical pan/zoom across cells (default: on) |
@@ -421,7 +422,8 @@ s                       # panes  [SMOS]  SMAP    ← only the focused pane moved
 s                       # panes  [ASCAT] SMAP    ← wraps; SMAP is never offered
 ```
 
-**Click any pane to focus it.** The grid axis then acts on that pane instead,
+**Click any pane to focus it**, or move the focus from the keyboard with `Ctrl+Tab` and
+`Ctrl+Shift+Tab` (or `:grid-pane next`, `:grid-pane prev`, `:grid-pane 2`). The grid axis then acts on that pane instead,
 and its list of candidates updates to exclude whatever the other panes hold.
 
 The status bar names the focused pane, e.g. `[tap  grid:sensor[pane 1/2 +1]]` —
