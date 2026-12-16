@@ -81,6 +81,29 @@ class Config:
         """The axes the template labelled *label* actually uses."""
         return template_placeholders(self.labelled[label])
 
+    def image_counts(self) -> dict[str, int]:
+        """Images in the cube per template (label '' for a single one).
+
+        That is the number of positions along the axes the template uses, so an
+        axis it ignores counts once and a gap in the files is still counted.
+        """
+        out = {}
+        for label, template in self.labelled.items():
+            if self.templates and label not in self.axes[self.template_axis]:
+                continue                                    # no position selects it
+            used = template_placeholders(template)
+            n = 1
+            for name, values in self.axes.items():
+                if name != self.template_axis and name in used:
+                    n *= len(values)
+            out[label] = n
+        return out
+
+    @property
+    def image_count(self) -> int:
+        """Images in the whole cube."""
+        return sum(self.image_counts().values())
+
     def inert_axes(self, coord: Mapping[str, str]) -> set[str]:
         """The axes the template at *coord* ignores, so navigating them does nothing."""
         if not self.templates:
