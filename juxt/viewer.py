@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import sys
 import threading
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from enum import IntEnum
 from pathlib import Path
 from typing import Literal
@@ -184,14 +184,54 @@ def _rich(text: str) -> str:
     return f"<span>{text}</span>"
 
 
+def _candidate_window(widths: list[int], cursor: int, room: int, gap: int, mark: int) -> tuple[int, int]:
+    """The candidates [start, end) to show so that the one at *cursor* is in view.
+
+    *widths* are the widths of the candidates, *gap* the space between two and
+    *mark* the width of the `…` shown where candidates are left out.  The window
+    grows from the cursor, one candidate to the right and then one to the left,
+    while it fits in *room*; so a list that fits is shown whole, and a long one
+    scrolls with the cursor in its middle.  The cursor's candidate is always in.
+    """
+    n = len(widths)
+    lo = hi = max(0, min(cursor, n - 1))
+
+    def fits(a: int, b: int) -> bool:
+        used = sum(widths[a:b + 1]) + gap * (b - a)
+        used += (mark + gap) * ((a > 0) + (b < n - 1))
+        return used <= room
+
+    grew = True
+    while grew:
+        grew = False
+        if hi + 1 < n and fits(lo, hi + 1):
+            hi += 1
+            grew = True
+        if lo > 0 and fits(lo - 1, hi):
+            lo -= 1
+            grew = True
+    return lo, hi + 1
+
+
 def _candidate_html(
-    candidates: list[str], cursor: int, hl: Highlight = _HL_DEFAULT_CANDIDATES
+    candidates: list[str], cursor: int, hl: Highlight = _HL_DEFAULT_CANDIDATES,
+    room: int | None = None, measure: Callable[[str], int] = len,
 ) -> str:
-    """Render a status-bar candidate list, highlighting the one at *cursor*."""
-    return "&nbsp;&nbsp;".join(
+    """Render a status-bar candidate list, highlighting the one at *cursor*.
+
+    With a *room* (in the units of *measure*, say pixels) only the candidates
+    around the cursor that fit are shown, with `…` for those left out.
+    """
+    start, end = 0, len(candidates)
+    if room is not None and candidates:
+        shown = [(hl.prefix + c + hl.suffix) if i == cursor and hl.raw is None else c
+                 for i, c in enumerate(candidates)]
+        start, end = _candidate_window([measure(c) for c in shown], cursor, room, measure("  "), measure("…"))
+    body = "&nbsp;&nbsp;".join(
         _hl(_sp(c), hl) if i == cursor else _sp(c)
-        for i, c in enumerate(candidates)
+        for i, c in enumerate(candidates) if start <= i < end
     )
+    return ("…&nbsp;&nbsp;" if start > 0 else "") + body + ("&nbsp;&nbsp;…" if end < len(candidates) else "")
 
 
 def _value_href(axis_idx: int, val_idx: int) -> str:
@@ -6447,7 +6487,8 @@ class MainWindow(QMainWindow):
             elif desc:
                 self._set_help(f"( {desc} )", share)
             if candidates:
-                cand_html = _candidate_html(candidates, cursor, self._hl_candidates)
+                cand_html = _candidate_html(candidates, cursor, self._hl_candidates,
+                                            *self._candidate_room(prompt + "  →  "))
                 head = prompt_html if prompt_html is not None else _sp(prompt)
                 self._status_label.setText(
                     _rich(f"{head}&nbsp;&nbsp;→&nbsp;&nbsp;{cand_html}")
@@ -6477,7 +6518,8 @@ class MainWindow(QMainWindow):
                 axis_name = v.axis_names[v._sel["axis_idx"]]
                 prompt = f"{axis_name}? {query}▌"
             cand_html = (
-                _candidate_html(candidates, cursor, self._hl_candidates) if candidates
+                _candidate_html(candidates, cursor, self._hl_candidates,
+                                *self._candidate_room(f"{mode_str}  |  {prompt}  →  ")) if candidates
                 else _sp("(no match)")
             )
             self._status_label.setText(_rich(
@@ -6571,6 +6613,18 @@ class MainWindow(QMainWindow):
     def _set_help(self, text: str, share: float | None = None) -> None:
         """Show *text* on the right of the status bar, cut to its *share*."""
         self._help_label.setText(self._elided_help(text, share))
+
+    def _candidate_room(self, head: str) -> tuple[int | None, Callable[[str], int]]:
+        """The width left for the candidates after *head*, and how to measure text.
+
+        (None, ...) before the window has a size: then all candidates are shown.
+        """
+        fm = self._status_label.fontMetrics()
+        total = self.statusBar().width()
+        if total <= 0:
+            return None, fm.horizontalAdvance
+        help_w = self._help_label.fontMetrics().horizontalAdvance(self._help_label.text()) + self._HELP_PAD_PX
+        return total - help_w - self._BAR_INSET_PX - fm.horizontalAdvance(head), fm.horizontalAdvance
 
     def _shown_query(self, head: str, query: str, caret: int, help_text: str) -> str:
         """The part of a free-text *query* that fits after *head*, with the

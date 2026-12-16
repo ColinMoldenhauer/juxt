@@ -732,6 +732,85 @@ class TestGridCommands:
         assert "NxM" in text
 
 
+class TestCandidateWindow:
+    """A long candidate list scrolls with the cursor instead of being cut off at the end."""
+
+    NAMES = [f"command-{i:02d}" for i in range(40)]
+
+    def test_a_list_that_fits_is_shown_whole(self):
+        from juxt.viewer import _candidate_html
+
+        assert "…" not in _candidate_html(self.NAMES[:3], 1, room=1000)
+        assert _candidate_html(self.NAMES[:3], 1) == _candidate_html(self.NAMES[:3], 1, room=None)
+
+    def test_the_cursor_is_always_in_view(self):
+        from juxt.viewer import _candidate_html
+
+        for cursor in (0, 1, 17, 38, 39):
+            html = _candidate_html(self.NAMES, cursor, room=60)
+            assert f"[command-{cursor:02d}]" in html, cursor
+
+    def test_the_end_of_the_list_is_reachable(self):
+        from juxt.viewer import _candidate_html
+
+        html = _candidate_html(self.NAMES, 39, room=60)
+        assert "[command-39]" in html and html.startswith("…") and not html.endswith("…")
+
+    def test_the_start_has_no_marker_in_front_and_the_middle_has_both(self):
+        from juxt.viewer import _candidate_html
+
+        first = _candidate_html(self.NAMES, 0, room=60)
+        assert not first.startswith("…") and first.endswith("…")
+        middle = _candidate_html(self.NAMES, 20, room=60)
+        assert middle.startswith("…") and middle.endswith("…")
+
+    def test_the_window_fits_the_room(self):
+        from juxt.viewer import _candidate_window
+
+        widths = [len(n) for n in self.NAMES]
+        for cursor in range(len(widths)):
+            a, b = _candidate_window(widths, cursor, 60, 2, 1)
+            used = sum(widths[a:b]) + 2 * (b - a - 1) + 3 * ((a > 0) + (b < len(widths)))
+            assert a <= cursor < b and used <= 60, cursor
+
+    def test_a_candidate_wider_than_the_room_is_still_shown(self):
+        from juxt.viewer import _candidate_window
+
+        assert _candidate_window([50, 50, 50], 1, 10, 2, 1) == (1, 2)
+
+    def test_no_candidates(self):
+        from juxt.viewer import _candidate_html
+
+        assert _candidate_html([], 0, room=10) == ""
+
+    def test_the_status_bar_shows_the_cursor_at_the_end_of_all_commands(self, main_window, qtbot):
+        v = main_window.view
+        main_window.resize(700, 400)
+        main_window.show()
+        qtbot.waitExposed(main_window)
+        qtbot.keyClicks(v, ":")
+        candidates = v._cmd_candidates()
+        for _ in range(len(candidates)):                      # the cursor starts on no candidate
+            qtbot.keyClick(v, Qt.Key.Key_Right)
+        main_window._update_status()
+        lbl = main_window._status_label
+        plain = lbl._full_plain
+        assert f"[{candidates[-1]}]" in plain and plain.count("…") >= 1
+        assert lbl._full_html is not None and lbl.fontMetrics().horizontalAdvance(plain) <= lbl.width()
+        v._cmd = None                                             # leave no open prompt behind
+
+    def test_the_cursor_stays_in_view_all_the_way(self, main_window, qtbot):
+        v = main_window.view
+        main_window.resize(700, 400)
+        qtbot.keyClicks(v, ":")
+        candidates = v._cmd_candidates()
+        for i in range(len(candidates)):
+            qtbot.keyClick(v, Qt.Key.Key_Right)
+            main_window._update_status()
+            assert f"[{candidates[i]}]" in main_window._status_label._full_plain, i
+        v._cmd = None                                             # leave no open prompt behind
+
+
 class TestCommandNamesSkipHyphens:
     def test_fuzzy_matches_across_the_hyphen(self):
         from juxt.fuzzy import fuzzy_filter
