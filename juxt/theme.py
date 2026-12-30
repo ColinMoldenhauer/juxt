@@ -11,6 +11,8 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
+from .color import RGBA, blend
+
 log = logging.getLogger(__name__)
 
 THEME_SETTINGS = ("auto", "dark", "light")
@@ -94,6 +96,10 @@ THEMES = {t.name: t for t in (DARK, LIGHT)}
 
 _current: Theme = DARK
 
+# The canvas colour chosen by the user (:background, appearance.background),
+# in place of the theme's; it stays when the theme changes.
+_background: RGBA | None = None
+
 
 def current() -> Theme:
     """The theme everything is painted with right now."""
@@ -103,6 +109,21 @@ def current() -> Theme:
 def set_current(theme: Theme) -> None:
     global _current
     _current = theme
+
+
+def background() -> RGBA | None:
+    return _background
+
+
+def set_background(rgba: RGBA | None) -> None:
+    global _background
+    _background = rgba
+
+
+def canvas_color() -> str:
+    """What is painted behind the images.  A translucent choice is mixed with
+    the theme's canvas colour, as there is nothing else behind it."""
+    return _current.canvas if _background is None else blend(_background, _current.canvas)
 
 
 def parse_theme_setting(value: object) -> str:

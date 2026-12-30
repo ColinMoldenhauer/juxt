@@ -313,6 +313,7 @@ def _print_help() -> None:
     :grid-sharex on|off  :grid-sharey on|off
     :axis-h NAME  :axis-v NAME  :axis-auto  :swap-axes
     :mode tap|seek|pin  :switch-last  :info  :keys
+    :theme auto|dark|light  :background [COLOR|default]
     :pattern PATH  :reload  :watch true|false
     :remove-axis NAME  :remove-value AXIS VALUE
     :subset AXIS [VALUES]  edit an axis: delete, reorder, rename, add
@@ -961,6 +962,13 @@ def _pick_startup_values(config: Config, app_icon, screen,
                   templates=config.templates, template_axis=config.template_axis)
 
 
+def _picked_pins(pins: dict, preselect: dict, found: dict, chosen: dict) -> dict:
+    """The pins `:reload` scans with after `--subset-interactive`: what the
+    picker narrowed, plus the pins discovery needed (not merely preselected)."""
+    needed = {n: v for n, v in pins.items() if n not in preselect}
+    return {**needed, **{n: list(v) for n, v in chosen.items() if v != found[n]}}
+
+
 def _quit_on_sigint(app: QApplication) -> list[bool]:
     """Make Ctrl+C quit juxt from any Qt event loop, a dialogue's included.
 
@@ -1093,8 +1101,11 @@ def main():
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
 
+    reload_pins = dict(pins)
     if args.subset_interactive:
+        found = config.axes
         config = _pick_startup_values(config, app_icon, _startup_screen, preselect)
+        reload_pins = _picked_pins(pins, preselect, found, config.axes)
 
     if args.squeeze:
         squeezed = {k: v for k, v in config.axes.items() if len(v) > 1}
@@ -1236,6 +1247,7 @@ def main():
         axis_v=args.axis_v,
         session_name=args.name,
         pinned_axes=list(pins),
+        pins=reload_pins,
         seek_greedy=settings.seek_greedy,
         seek_fuzzy=settings.seek_fuzzy,
         swap_modifiers=settings.swap_modifiers,
@@ -1258,6 +1270,7 @@ def main():
         show_status_bar=args.status_bar,
         show_keys=args.keys,
         theme=settings.theme,
+        background=settings.background,
         graphs_dir=GRAPHS_DIR,
     )
     window.move(_startup_screen.geometry().topLeft())

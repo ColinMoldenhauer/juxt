@@ -34,6 +34,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QColorDialog,
     QDialog,
     QDockWidget,
     QGraphicsPixmapItem,
@@ -54,6 +55,7 @@ from PySide6.QtWidgets import (
 
 from . import __version__
 from . import theme as _theme
+from .color import COLOR_FORMATS, format_color, parse_color
 from .fuzzy import fuzzy_filter, prefix_filter
 from .graph_detect import detect_graphs, tick_positions
 from .graph_share import share_axes
@@ -571,6 +573,7 @@ _COMMANDS = [
     "axis-auto",
     "axis-h",
     "axis-v",
+    "background",
     "change-key",
     "copy-cli-command",
     "copy-image",
@@ -640,6 +643,7 @@ _ALIASES: dict[str, str] = {
 _CMD_ARGS: dict[str, list[str]] = {
     "axis-h": [],
     "axis-v": [],
+    "background": [],  # free text: a colour; empty -> colour picker
     "change-key": [],
     "crosshair": ["on", "off"],
     "dim-missing": ["on", "off"],
@@ -678,6 +682,7 @@ _CMD_ARGS: dict[str, list[str]] = {
 # What a command expects as its argument, shown while the argument is empty or
 # does not match any listed option.
 _ARG_FORMATS: dict[str, str] = {
+    "background": COLOR_FORMATS,
     "grid-layout": "NxM  (rows x columns, e.g. 2x3)",
     "grid-pane": "next | prev | N  (pane number)",
 }
@@ -687,12 +692,12 @@ _ARG_FORMATS: dict[str, str] = {
 # follows it ("value": one of its values, "key": a letter, "": nothing).
 _AXIS_FIRST_ARGS = {"remove-value": "value", "change-key": "key", "remove-axis": ""}
 
-_FREE_TEXT_ARGS = {"change-key", "graph-autorange", "graph-load", "graph-range", "graph-save", "graph-select",
+_FREE_TEXT_ARGS = {"background", "change-key", "graph-autorange", "graph-load", "graph-range", "graph-save", "graph-select",
                    "pattern", "remove-axis", "remove-graph", "remove-value", "write"}
 
 # Commands whose argument is optional: Enter on the bare name runs it without
 # one (a toggle), while a space still moves on to the argument options.
-_BARE_ON_ENTER = {"crosshair", "graph-autorange", "graph-clear", "graph-detect", "graph-labels", "graph-load", "graph-loupe",
+_BARE_ON_ENTER = {"background", "crosshair", "graph-autorange", "graph-clear", "graph-detect", "graph-labels", "graph-load", "graph-loupe",
                   "graph-outline", "graph-persist", "graph-range", "graph-coord-loc", "graph-save",
                   "graph-select", "graph-share", "grid-pane", "remove-graph"}
 
@@ -742,6 +747,7 @@ def parse_values(text: str) -> list[str]:
 
 _COMMAND_HELP: dict[str, str] = {
     "axis-auto":    "restore dynamic axis-to-arrow assignment",
+    "background":   "set the canvas colour  (#RRGGBB[AA] / R G B [A] / default; bare opens a colour picker)",
     "change-key":   "assign a key letter to an axis  (e.g. change-key sensor x)",
     "copy-image":   "copy current image to clipboard",
     "copy-path":    "copy current image file path to clipboard",
@@ -1237,7 +1243,7 @@ class _CellView(QGraphicsView):
         self.setViewportUpdateMode(QGraphicsView.FullViewportUpdate)
 
     def apply_theme(self):
-        self.setBackgroundBrush(QColor(_theme.current().canvas))
+        self.setBackgroundBrush(QColor(_theme.canvas_color()))
         self.viewport().update()
 
     def _image_rect(self) -> QRectF:
@@ -1623,11 +1629,17 @@ class ImageView(QGraphicsView):
         grid_sharey: bool = True,
         crosshair: bool = False,
         graphs_dir: str | Path | None = None,
+        pins: dict[str, list] | None = None,
     ):
         self._scene = QGraphicsScene()
         super().__init__(self._scene, parent)
 
         self.config = config
+        # What the command line narrowed axes to (--NAME VALUE, or the
+        # --subset-interactive choice); :reload scans with it again.
+        self._pins = dict(pins or {})
+        # Whether the :pattern being loaded keeps the current subset.
+        self._pattern_keeps = False
         self.pixmaps = pixmaps
         self.axis_names = list(config.axes.keys())
         self.axis_values = list(config.axes.values())
@@ -1739,7 +1751,7 @@ class ImageView(QGraphicsView):
         self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
         self.setResizeAnchor(QGraphicsView.AnchorViewCenter)
         self.setRenderHint(QPainter.SmoothPixmapTransform)
-        self.setBackgroundBrush(QColor(_theme.current().canvas))
+        self.setBackgroundBrush(QColor(_theme.canvas_color()))
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
 
@@ -2310,7 +2322,9 @@ class ImageView(QGraphicsView):
 
         if k == Qt.Key_Tab:
             log.debug("_cmd_handle_key: Tab  is_free=%s cmd=%s", is_free, self._cmd)
-            if self._cmd.get("pick_template"):
+            if self._cmd.get("verb") == "background":
+                pass   # a colour has nothing to complete
+            elif self._cmd.get("pick_template"):
                 self._pick_template_confirm()
             elif "axis" in self._cmd:
                 self._complete_subset()
@@ -2517,10 +2531,49 @@ class ImageView(QGraphicsView):
 
     def apply_theme(self) -> None:
         """Repaint the canvas, and every grid cell, for the active theme."""
-        self.setBackgroundBrush(QColor(_theme.current().canvas))
+        self.setBackgroundBrush(QColor(_theme.canvas_color()))
         if self._grid_widget is not None:
             self._grid_widget.apply_theme()
         self.viewport().update()
+
+    def set_background(self, rgba) -> None:
+        """Paint the canvas in *rgba*, or in the theme's colour for None."""
+        _theme.set_background(rgba)
+        self.apply_theme()
+
+    def pick_background(self) -> None:
+        """Choose the canvas colour in a dialogue, previewing it on the way."""
+        before = _theme.background()
+        dlg = QColorDialog(self.window())
+        dlg.setWindowTitle("juxt: background colour")
+        # Qt's own dialogue: every platform then has the hex field and alpha.
+        dlg.setOptions(QColorDialog.ColorDialogOption.ShowAlphaChannel
+                       | QColorDialog.ColorDialogOption.DontUseNativeDialog)
+        dlg.setCurrentColor(QColor(*before) if before is not None
+                            else QColor(_theme.current().canvas))
+        dlg.currentColorChanged.connect(lambda c: self.set_background(c.getRgb()))
+        try:
+            if dlg.exec() == QDialog.DialogCode.Accepted:
+                chosen = dlg.currentColor().getRgb()
+                self.set_background(chosen)
+                self._flash(f"background {format_color(chosen)}")
+            else:
+                self.set_background(before)
+        finally:
+            _dispose(dlg)
+        self.setFocus()
+
+    def _background_command(self, arg: str) -> None:
+        if not arg:
+            self.pick_background()
+            return
+        try:
+            rgba = parse_color(arg)
+        except ValueError as e:
+            self._flash(str(e), 4000)
+            return
+        self.set_background(rgba)
+        self._flash(f"background {format_color(rgba)}")
 
     def copy_path(self) -> None:
         """Copy the current image's file path to the clipboard."""
@@ -2601,6 +2654,8 @@ class ImageView(QGraphicsView):
 
         if verb == "quit":
             QApplication.instance().quit()
+        elif verb == "background":
+            self._background_command(" ".join(args))
         elif verb == "copy-path":
             self.copy_path()
         elif verb == "reveal":
@@ -3255,6 +3310,18 @@ class ImageView(QGraphicsView):
         mtimes = self._remote_mtimes
         get_pw = self._get_password
         config = self.config
+        # The template axis is no placeholder of any template.
+        pins = {n: v for n, v in self._pins.items()
+                if n in config.axes and n != config.template_axis}
+
+        def _templated_axes(sftp=None):
+            from .detect import axes_from_templates
+            resolved, found = axes_from_templates(config.templates, pinned=pins, sftp=sftp)
+            labels = [t for t in config.templates if t in resolved]
+            # Pinned to the PATHs on show, like `--template LABEL ...`.
+            if config.template_axis in self._pins:
+                labels = [t for t in labels if t in self._pins[config.template_axis]]
+            return {config.template_axis: labels, **found}
 
         def _worker():
             try:
@@ -3272,12 +3339,10 @@ class ImageView(QGraphicsView):
                         pass
                     conn[0], conn[1] = _connect_sftp(config.remote, get_pw)
                     if config.templates:
-                        from .detect import axes_from_templates
-                        _, found = axes_from_templates(config.templates, sftp=conn[1])
-                        new_axes = {config.template_axis: list(config.templates), **found}
+                        new_axes = _templated_axes(conn[1])
                     else:
                         from .detect import _axes_from_sftp_template
-                        new_axes = _axes_from_sftp_template(config.template, conn[1])
+                        new_axes = _axes_from_sftp_template(config.template, conn[1], pins)
                     if not new_axes:
                         raise ValueError("no images found for current template")
                     # Download only new/changed files; skip unchanged via mtimes
@@ -3298,12 +3363,10 @@ class ImageView(QGraphicsView):
                         key_to_path[key] = lpath
                 else:
                     if config.templates:
-                        from .detect import axes_from_templates
-                        _, found = axes_from_templates(config.templates)
-                        new_axes = {config.template_axis: list(config.templates), **found}
+                        new_axes = _templated_axes()
                     else:
                         from .detect import _axes_from_local_template
-                        _, new_axes = _axes_from_local_template(config.template)
+                        _, new_axes = _axes_from_local_template(config.template, pinned=pins)
                     if not new_axes:
                         raise ValueError("no images found for current template")
                     from itertools import product as _product
@@ -3409,6 +3472,13 @@ class ImageView(QGraphicsView):
         old_names = self.axis_names
         new_axis_names = list(new_config.axes.keys())
         new_axis_values = list(new_config.axes.values())
+        # A pinned axis edited here (:subset, :values, :remove-value) stays
+        # pinned, to what it holds now.
+        for name in list(self._pins):
+            if name not in new_config.axes:
+                del self._pins[name]
+            elif name in old_names and new_config.axes[name] != self.axis_values[old_names.index(name)]:
+                self._pins[name] = list(new_config.axes[name])
         new_pos = []
         for name, vals in zip(new_axis_names, new_axis_values):
             if name in old_names:
@@ -4381,6 +4451,8 @@ class ImageView(QGraphicsView):
     def _pattern_load(self, found: dict, config: Config) -> None:
         """Load (local) or download (remote) the images of *config* in a worker."""
         self._pattern_choice = None
+        options = found.get("options", {})
+        self._pattern_keeps = "keep" in options and config is not options.get("ignore")
         conn = found["conn"]
         # Same host as now: download into the current cache, seeded with the
         # mtimes of the files already there, so only new or changed files are
@@ -4576,6 +4648,10 @@ class ImageView(QGraphicsView):
         # Full viewer state reset (axes may be completely different)
         if self._grid_axis is not None:
             self._exit_grid()
+        # A kept subset stays pinned, to the values it has now; a fresh scan
+        # has no pins.
+        self._pins = {n: list(new_config.axes[n]) for n in self._pins
+                      if self._pattern_keeps and n in new_config.axes}
         self.config = new_config
         self.pixmaps = new_pixmaps
         self._axes_gen += 1
@@ -6183,6 +6259,8 @@ class MainWindow(QMainWindow):
         show_status_bar: bool = True,
         show_keys: bool = False,
         theme: str = "auto",
+        background: str = "default",
+        pins: dict[str, list] | None = None,
         graphs_dir: str | Path | None = None,
     ):
         super().__init__()
@@ -6192,6 +6270,10 @@ class MainWindow(QMainWindow):
         self._theme_setting = self._theme_file_setting = theme
         self._applying_theme = False
         _theme.apply(theme)
+        # As with the theme, a reload only overrides :background when the
+        # file's own value changed.
+        self._background_file_setting = background
+        _theme.set_background(parse_color(background))
         self._session_name = session_name
         self._pinned_axes = tuple(pinned_axes)
         self._hl = highlight or _HL_DEFAULT
@@ -6221,6 +6303,7 @@ class MainWindow(QMainWindow):
             grid_sharex=grid_sharex,
             grid_sharey=grid_sharey,
             graphs_dir=graphs_dir,
+            pins=pins,
         )
         self._stack = QStackedWidget()
         self._stack.addWidget(self.view)
@@ -6479,6 +6562,8 @@ class MainWindow(QMainWindow):
                     # Colour each {placeholder} so a multi-axis template stays
                     # readable while it is being typed.
                     prompt_html = _sp(head) + placeholder_html(shown)
+                    if not query:
+                        desc = _ARG_FORMATS.get(verb, desc)
                 else:
                     prompt = f":{verb} {query}▌"
             share = self._HELP_SHARE_EDITING if self._prompt_map is not None else None
@@ -6751,6 +6836,9 @@ class MainWindow(QMainWindow):
         if settings.theme != self._theme_file_setting:
             self._theme_file_setting = self._theme_setting = settings.theme
             self._apply_theme()
+        if settings.background != self._background_file_setting:
+            self._background_file_setting = settings.background
+            self.view.set_background(parse_color(settings.background))
         self._hl = settings.highlight
         self._hl_candidates = settings.highlight_candidates
         self._info_panel.set_highlight(self._hl)

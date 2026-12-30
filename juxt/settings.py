@@ -7,6 +7,7 @@ from pathlib import Path
 
 import yaml
 
+from .color import format_color, parse_color
 from .theme import parse_theme_setting
 
 log = logging.getLogger(__name__)
@@ -130,8 +131,12 @@ _TEMPLATE = """\
 # Colour theme of the viewer, sidebars, status bar and dialogues.
 # auto follows the operating system, switching along with it while juxt runs;
 # dark or light pins one.  :theme switches for the current session only.
+# background is the colour behind the image: default follows the theme, or
+# give "#RRGGBB[AA]" or "R, G, B[, A]".  Quote it, as YAML reads a bare # as a
+# comment.  :background changes it for the current session only.
 appearance:
   theme: auto       # auto | dark | light
+  background: default
 
 # Seek / value-picker behaviour
 seek:
@@ -248,8 +253,12 @@ _SECTION_TEMPLATES: dict[str, str] = {
 # Colour theme of the viewer, sidebars, status bar and dialogues.
 # auto follows the operating system, switching along with it while juxt runs;
 # dark or light pins one.  :theme switches for the current session only.
+# background is the colour behind the image: default follows the theme, or
+# give "#RRGGBB[AA]" or "R, G, B[, A]".  Quote it, as YAML reads a bare # as a
+# comment.  :background changes it for the current session only.
 appearance:
   theme: auto       # auto | dark | light
+  background: default
 """,
     "seek": """
 # Seek / value-picker behaviour
@@ -400,6 +409,23 @@ class Settings:
     sidebar_separator: str = "  "
     sidebar_list_larger_than: int = 20
     theme: str = "auto"
+    background: str = "default"
+
+
+def _parse_background(value: object) -> str:
+    """Normalise `appearance.background` to `default`, `#rrggbb` or `#rrggbbaa`."""
+    if isinstance(value, list):
+        value = " ".join(str(v) for v in value)
+    if isinstance(value, str):
+        try:
+            return format_color(parse_color(value))
+        except ValueError as e:
+            log.warning("appearance.background: %s; using default", e)
+    elif value is not None:
+        # YAML read an unquoted hex colour as a number; its digits are lost.
+        log.warning('appearance.background: put %r in quotes, e.g. "#202020"; '
+                    "using default", value)
+    return "default"
 
 
 _PATTERN_SUBSET_MODES = ("smart", "keep", "ignore", "gui", "cli")
@@ -491,6 +517,8 @@ def load_settings(path: Path = SETTINGS_PATH, write: bool = True) -> Settings:
         appearance = data.get("appearance") or {}
         if isinstance(appearance, dict) and "theme" in appearance:
             s.theme = parse_theme_setting(appearance["theme"])
+        if isinstance(appearance, dict) and "background" in appearance:
+            s.background = _parse_background(appearance["background"])
         seek = data.get("seek") or {}
         if isinstance(seek, dict):
             if "greedy" in seek:

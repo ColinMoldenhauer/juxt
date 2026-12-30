@@ -177,6 +177,26 @@ appearance:
 
 The images themselves are never recoloured: a plot keeps the background it was drawn with.
 
+### Background colour
+
+The canvas behind the image, and behind each grid pane, follows the theme unless you give it a colour of its own:
+
+```yaml
+appearance:
+  background: "#202830"   # default | "#RRGGBB[AA]" | "R, G, B[, A]"
+```
+
+Quote a hex colour: YAML reads a bare `#` as a comment.
+
+`:background COLOR` changes it for the current session, and `:background` on its own opens a colour picker with a hex field, previewing each choice on the canvas. `:background default` goes back to the theme's colour.
+
+| Format | Examples |
+|---|---|
+| Hex, `#` optional | `#1e90ff`, `1e90ff`, `#fff`, `#1e90ff80` |
+| Numbers, 0-255 | `30 144 255`, `30,144,255,128`, `rgb(30, 144, 255)` |
+
+Alpha comes last and can be 0-255, a fraction (`0.5`) or a percentage (`50%`). A translucent colour is mixed with the theme's canvas colour.
+
 ---
 
 ## Highlight format

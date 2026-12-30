@@ -215,6 +215,7 @@ Press `:` to open command mode. The status bar shows your input and a [fuzzy-fil
 | `:keys` | Toggle the shortcut sidebar (same as `Ctrl+Shift+K`) |
 | `:switch-last` | Toggle between current and previous position (same as `Space`) |
 | `:theme [auto\|dark\|light]` | Switch the [colour theme](ui.md#colour-theme) for this session; without an argument, flip between dark and light |
+| `:background [COLOR\|default]` | Set the [background colour](ui.md#background-colour) for this session; without an argument, open a colour picker |
 | `:version` | Show the juxt version in the status bar (`juxt --version` prints it from the shell) |
 | `:axis-h NAME` | Lock the primary axis (`←`/`→`) to a named axis |
 | `:axis-v NAME` | Lock the secondary axis (`↑`/`↓`) to a named axis |
@@ -230,7 +231,7 @@ Press `:` to open command mode. The status bar shows your input and a [fuzzy-fil
 | `:grid-off` / `:ungrid` | Return to single-image view |
 | `:grid-sharex [on\|off]` | Toggle or set synchronized horizontal pan/zoom across cells (default: on) |
 | `:grid-sharey [on\|off]` | Toggle or set synchronized vertical pan/zoom across cells (default: on) |
-| `:reload` | Re-detect axes and reload images from the current source |
+| `:reload` | Re-detect axes and reload images from the current source; axes narrowed by `--NAME VALUE` or `--subset-interactive` stay narrowed |
 | `:copy-path` | Copy the current image's file path to the clipboard |
 | `:copy-cli-command` | Copy a `juxt` command line that reopens this view: the template, every axis pinned to its current values (so an interactively picked or `:subset`-edited selection returns without a scan or dialogue), the locked `←/→` / `↑/↓` axes, and the grid view. Also on the `copy CLI command` button at the bottom of the info sidebar. The cursor position, custom key letters, the session name and an SSH port or key file are not part of it |
 | `:reveal` | Show the current image file in the system file manager |
