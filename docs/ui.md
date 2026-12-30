@@ -11,7 +11,7 @@ A quick tour of the juxt interface and its interactive elements.
 | # | Element | Description |
 |---|---|---|
 | 1 | **Image viewport** | Displays the current image. Drag to pan, scroll to zoom, double-click to fit, right-click for the copy menu. |
-| 2 | **Status bar** | One-line summary of navigation state. Toggleable with `Ctrl+Shift+H`; auto-appears while command or value-picker is active. Shown at startup unless `--no-status-bar` is passed. |
+| 2 | **Status bar** | One-line summary of navigation state. Toggleable with `Ctrl+Shift+H`; auto-appears while the seek search or value picker is active. Shown at startup unless `--no-status-bar` is passed. |
 | 3 | **Title bar** | Shows `juxt \| <session name>`. Without `--name` the session name is the template path, with your home directory written as `~` (a remote session leads with its host), followed by the values of any axes pinned with `--NAME VALUE ...`, e.g. `juxt \| ~/work/{filter}/{season}/{plot}.png [plot: stats, soc_violin]`. Anything past 100 characters is cut from the left, so the end of the path always shows. `--name` replaces all of it. |
 
 ---
@@ -31,18 +31,6 @@ A quick tour of the juxt interface and its interactive elements.
 | 5 | **Letter assignments** | Which letter key navigates which axis. Axes without an available letter are shown in red. |
 | 6 | **Image count** | On the right: how many images are loaded, e.g. `216 images`, or `210/216 images` while some combinations have no file. |
 
-### Command mode
-
-![Status bar — command mode](assets/screenshots/statusbar-command.png)
-
-Triggered by pressing `:`.
-
-| # | Element | Description |
-|---|---|---|
-| 1 | **Cursor** | The command being typed, e.g. `:fit▌`. In a free-text argument (`:pattern`, `:write`), each `{placeholder}` is coloured by position. |
-| 2 | **Suggested values** | Fuzzy-matched command candidates, best match first; the selected entry is shown in `[brackets]` and coloured like the highlighted value in the info sidebar. After `Tab` on a path argument, this row lists the matching directory entries instead. |
-| 3 | **Tooltip** | One-line description of the selected command, right-aligned. |
-
 ### Seek mode
 
 ![Status bar — seek mode](assets/screenshots/statusbar-seek.png)
@@ -54,6 +42,25 @@ Triggered by pressing any letter in seek mode. The same incremental search runs 
 | 1 | **Prompt** | `axis?` while selecting an axis; `<axis-name> ›` while selecting a value on that axis. |
 | 2 | **Cursor** | The query being typed. |
 | 3 | **Candidates** | Matching axes or values, best match first; the current selection is shown in `[brackets]` and coloured like the highlighted value in the info sidebar. Matching is fuzzy — `smp` finds `SMAP` (`seek.fuzzy`) — and a lone candidate is confirmed automatically (`seek.greedy`); both live in `~/.juxt/settings.yaml`. |
+
+---
+
+## Command palette
+
+Press `:` and the command palette drops down from the top of the window. Everything about a command happens there: picking it, typing its argument and answering its questions.
+
+![Command palette with callouts](assets/screenshots/command-palette.png)
+
+| # | Element | Description |
+|---|---|---|
+| 1 | **Input** | What is being typed, e.g. `:fit▌`. |
+| 2 | **Commands** | Grouped by topic while nothing is typed, with the ones used this session first; fuzzy-filtered, best match first, once you type. `↑`/`↓` (or `←`/`→`) select, `Enter` or a click runs. |
+| 3 | **Key binding** | The chord bound to the command, if any. |
+| 4 | **Description** | The selected command's description in full. |
+
+A command with an argument keeps the palette open: fixed choices are listed, free text such as a path is typed on the input line, and each `{placeholder}` in it is coloured by position. After `Tab`, the matching entries are listed underneath.
+
+![A path being typed in the command palette](assets/screenshots/command-palette-argument.png)
 
 ---
 
@@ -176,6 +183,26 @@ appearance:
 `auto` (the default) follows the operating system and switches along with it while juxt runs. Where the system reports no colour scheme, as on plain X11 or over X forwarding, `auto` picks dark. `:theme dark`, `:theme light` and `:theme auto` switch for the current session only; `:theme` on its own flips between dark and light. Saving a different `theme` in the settings file applies it straight away.
 
 The images themselves are never recoloured: a plot keeps the background it was drawn with.
+
+### Background colour
+
+The canvas behind the image, and behind each grid pane, follows the theme unless you give it a colour of its own:
+
+```yaml
+appearance:
+  background: "#202830"   # default | "#RRGGBB[AA]" | "R, G, B[, A]"
+```
+
+Quote a hex colour: YAML reads a bare `#` as a comment.
+
+`:background COLOR` changes it for the current session, and `:background` on its own opens a colour picker with a hex field, previewing each choice on the canvas. `:background default` goes back to the theme's colour.
+
+| Format | Examples |
+|---|---|
+| Hex, `#` optional | `#1e90ff`, `1e90ff`, `#fff`, `#1e90ff80` |
+| Numbers, 0-255 | `30 144 255`, `30,144,255,128`, `rgb(30, 144, 255)` |
+
+Alpha comes last and can be 0-255, a fraction (`0.5`) or a percentage (`50%`). A translucent colour is mixed with the theme's canvas colour.
 
 ---
 

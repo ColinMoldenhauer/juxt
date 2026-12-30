@@ -34,6 +34,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QColorDialog,
     QDialog,
     QDockWidget,
     QGraphicsPixmapItem,
@@ -54,6 +55,8 @@ from PySide6.QtWidgets import (
 
 from . import __version__
 from . import theme as _theme
+from .color import COLOR_FORMATS, format_color, parse_color
+from .palette import CommandPalette, MAX_RECENT, Row, grouped
 from .fuzzy import fuzzy_filter, prefix_filter
 from .graph_detect import detect_graphs, tick_positions
 from .graph_share import share_axes
@@ -571,6 +574,7 @@ _COMMANDS = [
     "axis-auto",
     "axis-h",
     "axis-v",
+    "background",
     "change-key",
     "copy-cli-command",
     "copy-image",
@@ -640,6 +644,7 @@ _ALIASES: dict[str, str] = {
 _CMD_ARGS: dict[str, list[str]] = {
     "axis-h": [],
     "axis-v": [],
+    "background": [],  # free text: a colour; empty -> colour picker
     "change-key": [],
     "crosshair": ["on", "off"],
     "dim-missing": ["on", "off"],
@@ -678,6 +683,7 @@ _CMD_ARGS: dict[str, list[str]] = {
 # What a command expects as its argument, shown while the argument is empty or
 # does not match any listed option.
 _ARG_FORMATS: dict[str, str] = {
+    "background": COLOR_FORMATS,
     "grid-layout": "NxM  (rows x columns, e.g. 2x3)",
     "grid-pane": "next | prev | N  (pane number)",
 }
@@ -687,12 +693,12 @@ _ARG_FORMATS: dict[str, str] = {
 # follows it ("value": one of its values, "key": a letter, "": nothing).
 _AXIS_FIRST_ARGS = {"remove-value": "value", "change-key": "key", "remove-axis": ""}
 
-_FREE_TEXT_ARGS = {"change-key", "graph-autorange", "graph-load", "graph-range", "graph-save", "graph-select",
+_FREE_TEXT_ARGS = {"background", "change-key", "graph-autorange", "graph-load", "graph-range", "graph-save", "graph-select",
                    "pattern", "remove-axis", "remove-graph", "remove-value", "write"}
 
 # Commands whose argument is optional: Enter on the bare name runs it without
 # one (a toggle), while a space still moves on to the argument options.
-_BARE_ON_ENTER = {"crosshair", "graph-autorange", "graph-clear", "graph-detect", "graph-labels", "graph-load", "graph-loupe",
+_BARE_ON_ENTER = {"background", "crosshair", "graph-autorange", "graph-clear", "graph-detect", "graph-labels", "graph-load", "graph-loupe",
                   "graph-outline", "graph-persist", "graph-range", "graph-coord-loc", "graph-save",
                   "graph-select", "graph-share", "grid-pane", "remove-graph"}
 
@@ -742,6 +748,7 @@ def parse_values(text: str) -> list[str]:
 
 _COMMAND_HELP: dict[str, str] = {
     "axis-auto":    "restore dynamic axis-to-arrow assignment",
+    "background":   "set the canvas colour  (#RRGGBB[AA] / R G B [A] / default; bare opens a colour picker)",
     "change-key":   "assign a key letter to an axis  (e.g. change-key sensor x)",
     "copy-image":   "copy current image to clipboard",
     "copy-path":    "copy current image file path to clipboard",
@@ -845,13 +852,6 @@ def _word_right(text: str, pos: int) -> int:
 
 class _ElidingLabel(QLabel):
     """QLabel that elides its content (plain text or HTML) to fit the available width."""
-
-    clicked = Signal(float)   # x of a left click, from the start of the text
-
-    def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit(event.position().x() - self.contentsRect().left())
-        super().mousePressEvent(event)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1237,7 +1237,7 @@ class _CellView(QGraphicsView):
         self.setViewportUpdateMode(QGraphicsView.FullViewportUpdate)
 
     def apply_theme(self):
-        self.setBackgroundBrush(QColor(_theme.current().canvas))
+        self.setBackgroundBrush(QColor(_theme.canvas_color()))
         self.viewport().update()
 
     def _image_rect(self) -> QRectF:
@@ -1623,11 +1623,17 @@ class ImageView(QGraphicsView):
         grid_sharey: bool = True,
         crosshair: bool = False,
         graphs_dir: str | Path | None = None,
+        pins: dict[str, list] | None = None,
     ):
         self._scene = QGraphicsScene()
         super().__init__(self._scene, parent)
 
         self.config = config
+        # What the command line narrowed axes to (--NAME VALUE, or the
+        # --subset-interactive choice); :reload scans with it again.
+        self._pins = dict(pins or {})
+        # Whether the :pattern being loaded keeps the current subset.
+        self._pattern_keeps = False
         self.pixmaps = pixmaps
         self.axis_names = list(config.axes.keys())
         self.axis_values = list(config.axes.values())
@@ -1677,6 +1683,7 @@ class ImageView(QGraphicsView):
         self._dim_missing: bool = dim_missing
         self._missing_style: str = missing_style
         self._sidebar_copy: str = sidebar_copy
+        self._recent_commands: list[str] = []   # newest first, this session
         self._keybindings: dict[tuple[int, int], str] = {}
         for _ks, _action in (keybindings or {}).items():
             try:
@@ -1739,7 +1746,7 @@ class ImageView(QGraphicsView):
         self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
         self.setResizeAnchor(QGraphicsView.AnchorViewCenter)
         self.setRenderHint(QPainter.SmoothPixmapTransform)
-        self.setBackgroundBrush(QColor(_theme.current().canvas))
+        self.setBackgroundBrush(QColor(_theme.canvas_color()))
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
 
@@ -2208,6 +2215,8 @@ class ImageView(QGraphicsView):
         if self._cmd["phase"] == "verb":
             if q in _ALIASES:
                 return [_ALIASES[q]]
+            if not q:     # browsing: in the order the palette lists them
+                return [n for _, names in grouped(self._recent_commands) for n in names]
             pool = _COMMANDS
         else:
             verb = self._cmd["verb"]
@@ -2310,7 +2319,9 @@ class ImageView(QGraphicsView):
 
         if k == Qt.Key_Tab:
             log.debug("_cmd_handle_key: Tab  is_free=%s cmd=%s", is_free, self._cmd)
-            if self._cmd.get("pick_template"):
+            if self._cmd.get("verb") == "background":
+                pass   # a colour has nothing to complete
+            elif self._cmd.get("pick_template"):
                 self._pick_template_confirm()
             elif "axis" in self._cmd:
                 self._complete_subset()
@@ -2334,6 +2345,9 @@ class ImageView(QGraphicsView):
                     self._cmd["cursor"] = 0
                     self.state_changed.emit()
             return True
+
+        if k in (Qt.Key_Up, Qt.Key_Down) and not is_free:
+            k = Qt.Key_Left if k == Qt.Key_Up else Qt.Key_Right
 
         if k == Qt.Key_Right:
             if is_free:
@@ -2416,6 +2430,7 @@ class ImageView(QGraphicsView):
                     self.state_changed.emit()
                     return True
                 verb = candidates[min(self._cmd["cursor"], len(candidates) - 1)]
+                self._remember_command(verb)
                 if verb in _CMD_ARGS and verb not in _BARE_ON_ENTER:
                     self._cmd_open_args(verb)
                 else:
@@ -2457,6 +2472,7 @@ class ImageView(QGraphicsView):
             if candidates:
                 verb = candidates[max(0, min(self._cmd["cursor"], len(candidates) - 1))]
                 if verb in _CMD_ARGS:
+                    self._remember_command(verb)
                     self._cmd_open_args(verb)
             return True
         if ch and ch.isprintable():
@@ -2475,6 +2491,25 @@ class ImageView(QGraphicsView):
             return True
 
         return False
+
+    def _remember_command(self, verb: str) -> None:
+        rest = [v for v in self._recent_commands if v != verb]
+        self._recent_commands = [verb, *rest][:MAX_RECENT]
+
+    def choose_candidate(self, index: int) -> None:
+        """Take the listed command or option at *index*, as Enter does."""
+        if self._cmd is None:
+            return
+        self._cmd["cursor"] = index
+        self._cmd_handle_key(QKeyEvent(QEvent.Type.KeyPress, Qt.Key_Return,
+                                       Qt.KeyboardModifier.NoModifier))
+
+    def command_key(self, verb: str) -> str:
+        """The key chord bound to *verb*, or ""."""
+        for (key, mods), action in self._keybindings.items():
+            if action == verb or action == f"toggle-{verb}":
+                return _chord_str(key, mods)
+        return ""
 
     def _cmd_open_args(self, verb: str):
         """Switch the command prompt from naming *verb* to typing its argument."""
@@ -2517,10 +2552,49 @@ class ImageView(QGraphicsView):
 
     def apply_theme(self) -> None:
         """Repaint the canvas, and every grid cell, for the active theme."""
-        self.setBackgroundBrush(QColor(_theme.current().canvas))
+        self.setBackgroundBrush(QColor(_theme.canvas_color()))
         if self._grid_widget is not None:
             self._grid_widget.apply_theme()
         self.viewport().update()
+
+    def set_background(self, rgba) -> None:
+        """Paint the canvas in *rgba*, or in the theme's colour for None."""
+        _theme.set_background(rgba)
+        self.apply_theme()
+
+    def pick_background(self) -> None:
+        """Choose the canvas colour in a dialogue, previewing it on the way."""
+        before = _theme.background()
+        dlg = QColorDialog(self.window())
+        dlg.setWindowTitle("juxt: background colour")
+        # Qt's own dialogue: every platform then has the hex field and alpha.
+        dlg.setOptions(QColorDialog.ColorDialogOption.ShowAlphaChannel
+                       | QColorDialog.ColorDialogOption.DontUseNativeDialog)
+        dlg.setCurrentColor(QColor(*before) if before is not None
+                            else QColor(_theme.current().canvas))
+        dlg.currentColorChanged.connect(lambda c: self.set_background(c.getRgb()))
+        try:
+            if dlg.exec() == QDialog.DialogCode.Accepted:
+                chosen = dlg.currentColor().getRgb()
+                self.set_background(chosen)
+                self._flash(f"background {format_color(chosen)}")
+            else:
+                self.set_background(before)
+        finally:
+            _dispose(dlg)
+        self.setFocus()
+
+    def _background_command(self, arg: str) -> None:
+        if not arg:
+            self.pick_background()
+            return
+        try:
+            rgba = parse_color(arg)
+        except ValueError as e:
+            self._flash(str(e), 4000)
+            return
+        self.set_background(rgba)
+        self._flash(f"background {format_color(rgba)}")
 
     def copy_path(self) -> None:
         """Copy the current image's file path to the clipboard."""
@@ -2601,6 +2675,8 @@ class ImageView(QGraphicsView):
 
         if verb == "quit":
             QApplication.instance().quit()
+        elif verb == "background":
+            self._background_command(" ".join(args))
         elif verb == "copy-path":
             self.copy_path()
         elif verb == "reveal":
@@ -3255,6 +3331,18 @@ class ImageView(QGraphicsView):
         mtimes = self._remote_mtimes
         get_pw = self._get_password
         config = self.config
+        # The template axis is no placeholder of any template.
+        pins = {n: v for n, v in self._pins.items()
+                if n in config.axes and n != config.template_axis}
+
+        def _templated_axes(sftp=None):
+            from .detect import axes_from_templates
+            resolved, found = axes_from_templates(config.templates, pinned=pins, sftp=sftp)
+            labels = [t for t in config.templates if t in resolved]
+            # Pinned to the PATHs on show, like `--template LABEL ...`.
+            if config.template_axis in self._pins:
+                labels = [t for t in labels if t in self._pins[config.template_axis]]
+            return {config.template_axis: labels, **found}
 
         def _worker():
             try:
@@ -3272,12 +3360,10 @@ class ImageView(QGraphicsView):
                         pass
                     conn[0], conn[1] = _connect_sftp(config.remote, get_pw)
                     if config.templates:
-                        from .detect import axes_from_templates
-                        _, found = axes_from_templates(config.templates, sftp=conn[1])
-                        new_axes = {config.template_axis: list(config.templates), **found}
+                        new_axes = _templated_axes(conn[1])
                     else:
                         from .detect import _axes_from_sftp_template
-                        new_axes = _axes_from_sftp_template(config.template, conn[1])
+                        new_axes = _axes_from_sftp_template(config.template, conn[1], pins)
                     if not new_axes:
                         raise ValueError("no images found for current template")
                     # Download only new/changed files; skip unchanged via mtimes
@@ -3298,12 +3384,10 @@ class ImageView(QGraphicsView):
                         key_to_path[key] = lpath
                 else:
                     if config.templates:
-                        from .detect import axes_from_templates
-                        _, found = axes_from_templates(config.templates)
-                        new_axes = {config.template_axis: list(config.templates), **found}
+                        new_axes = _templated_axes()
                     else:
                         from .detect import _axes_from_local_template
-                        _, new_axes = _axes_from_local_template(config.template)
+                        _, new_axes = _axes_from_local_template(config.template, pinned=pins)
                     if not new_axes:
                         raise ValueError("no images found for current template")
                     from itertools import product as _product
@@ -3409,6 +3493,13 @@ class ImageView(QGraphicsView):
         old_names = self.axis_names
         new_axis_names = list(new_config.axes.keys())
         new_axis_values = list(new_config.axes.values())
+        # A pinned axis edited here (:subset, :values, :remove-value) stays
+        # pinned, to what it holds now.
+        for name in list(self._pins):
+            if name not in new_config.axes:
+                del self._pins[name]
+            elif name in old_names and new_config.axes[name] != self.axis_values[old_names.index(name)]:
+                self._pins[name] = list(new_config.axes[name])
         new_pos = []
         for name, vals in zip(new_axis_names, new_axis_values):
             if name in old_names:
@@ -4381,6 +4472,8 @@ class ImageView(QGraphicsView):
     def _pattern_load(self, found: dict, config: Config) -> None:
         """Load (local) or download (remote) the images of *config* in a worker."""
         self._pattern_choice = None
+        options = found.get("options", {})
+        self._pattern_keeps = "keep" in options and config is not options.get("ignore")
         conn = found["conn"]
         # Same host as now: download into the current cache, seeded with the
         # mtimes of the files already there, so only new or changed files are
@@ -4576,6 +4669,10 @@ class ImageView(QGraphicsView):
         # Full viewer state reset (axes may be completely different)
         if self._grid_axis is not None:
             self._exit_grid()
+        # A kept subset stays pinned, to the values it has now; a fresh scan
+        # has no pins.
+        self._pins = {n: list(new_config.axes[n]) for n in self._pins
+                      if self._pattern_keeps and n in new_config.axes}
         self.config = new_config
         self.pixmaps = new_pixmaps
         self._axes_gen += 1
@@ -6183,6 +6280,8 @@ class MainWindow(QMainWindow):
         show_status_bar: bool = True,
         show_keys: bool = False,
         theme: str = "auto",
+        background: str = "default",
+        pins: dict[str, list] | None = None,
         graphs_dir: str | Path | None = None,
     ):
         super().__init__()
@@ -6192,6 +6291,10 @@ class MainWindow(QMainWindow):
         self._theme_setting = self._theme_file_setting = theme
         self._applying_theme = False
         _theme.apply(theme)
+        # As with the theme, a reload only overrides :background when the
+        # file's own value changed.
+        self._background_file_setting = background
+        _theme.set_background(parse_color(background))
         self._session_name = session_name
         self._pinned_axes = tuple(pinned_axes)
         self._hl = highlight or _HL_DEFAULT
@@ -6221,20 +6324,23 @@ class MainWindow(QMainWindow):
             grid_sharex=grid_sharex,
             grid_sharey=grid_sharey,
             graphs_dir=graphs_dir,
+            pins=pins,
         )
         self._stack = QStackedWidget()
         self._stack.addWidget(self.view)
         self.setCentralWidget(self._stack)
+        self._palette = CommandPalette(self)
+        self._palette.row_clicked.connect(self.view.choose_candidate)
+        self._palette.prompt_clicked.connect(self._on_prompt_clicked)
 
         bar = self.statusBar()
         self._status_label = _ElidingLabel()
         bar.addWidget(self._status_label, 1)
         self._help_label = QLabel()
         bar.addPermanentWidget(self._help_label)
-        # What the prompt shows of a free-text argument, for placing the caret
+        # What the palette shows of a free-text argument, for placing the caret
         # on a click: (text before it, query, caret, start, end).
         self._prompt_map: tuple[str, str, int, int, int] | None = None
-        self._status_label.clicked.connect(self._on_status_clicked)
         self._style_status_bar()
         bar.setVisible(show_status_bar)
 
@@ -6387,11 +6493,84 @@ class MainWindow(QMainWindow):
         self._spinner_frame += 1
         self._update_status()
 
+    def _update_palette(self) -> None:
+        """Everything about the `:` command in progress is shown in the
+        palette: the line being typed, its choices and what it expects."""
+        v = self.view
+        self._prompt_map = None
+        if v._pattern_choice is not None:
+            prompt, details = v.pattern_choice_text()
+            self._palette.show_rows(prompt.replace("   ·   ", "\n"), [], -1,
+                                    details, self._stack.geometry())
+            return
+        cmd = v._cmd
+        if cmd is None:
+            self._palette.hide()
+            return
+        area = self._stack.geometry()
+        candidates = v._cmd_candidates()
+        raw = cmd["cursor"]
+        cursor = -1 if raw < 0 or not candidates else min(raw, len(candidates) - 1)
+        query, hint, prompt_html = cmd["query"], "", None
+        if cmd["phase"] == "verb":
+            prompt = f":{query}▌"
+            group_of = {}
+            if not query:
+                group_of = {n: title for title, names in grouped(v._recent_commands)
+                            for n in names}
+            rows = [Row(n, _COMMAND_HELP.get(n, ""), v.command_key(n), group_of.get(n, ""))
+                    for n in candidates]
+            if not rows:
+                hint = "unknown command"
+            elif cursor >= 0:     # in full, where the list cuts it off
+                hint = rows[cursor].description
+        else:
+            verb = cmd["verb"]
+            prompt = f":{verb} {query}▌"
+            rows = [Row(n) for n in candidates]
+            hint = _COMMAND_HELP.get(verb, "")
+            if cmd.get("pick_template"):
+                rows = [Row(n, v._pattern_str(n)) for n in candidates]
+                if candidates:
+                    hint = v._pattern_str(candidates[max(0, cursor)])
+                elif query.strip() and " " not in query.strip() and not _looks_like_path(query):
+                    hint = f"add a template labelled {query.strip()!r}"
+                else:
+                    hint = "pick the template to edit, or give a PATH to replace them all"
+            elif _is_free_text(cmd):
+                caret = cmd.get("caret", len(query))
+                if "axis" in cmd:
+                    head = f":{verb} {cmd['axis']}  "
+                elif "template" in cmd:
+                    head = f":{verb} {cmd['template']}  "
+                    if cmd["template"] not in v.config.templates:
+                        hint = f"new template {cmd['template']!r}: give its path"
+                else:
+                    head = f":{verb} "
+                    if not query:
+                        hint = _ARG_FORMATS.get(verb, hint)
+                shown = self._shown_query(head, query, caret)
+                prompt = head + shown
+                # Colour each {placeholder} so a multi-axis template stays
+                # readable while it is being typed.
+                if "axis" not in cmd:
+                    prompt_html = _rich(_sp(head) + placeholder_html(shown))
+            elif not rows:
+                hint = _ARG_FORMATS.get(verb, hint)
+            if v._tab_matches:
+                hint = "  ".join(v._tab_matches)
+        self._palette.show_rows(prompt, rows, cursor, hint, area, prompt_html)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._palette.isVisible():
+            self._update_status()
+
     def _update_status(self):
         v = self.view
         sb = self.statusBar()
-        interactive = (v._cmd is not None or v._sel is not None
-                       or v._pattern_choice is not None)
+        self._update_palette()
+        interactive = v._sel is not None
         if interactive:
             self._bar_hide_timer.stop()
             if not sb.isVisible():
@@ -6400,15 +6579,6 @@ class MainWindow(QMainWindow):
         elif self._bar_auto_shown and not self._bar_hide_timer.isActive():
             self._bar_hide_timer.start()
         self._set_help(self._image_count_text())
-        self._prompt_map = None
-
-        if v._pattern_choice is not None:
-            if self._spinner_timer.isActive():
-                self._spinner_timer.stop()
-            prompt, details = v.pattern_choice_text()
-            self._status_label.setText(prompt)
-            self._set_help(details)
-            return
 
         if v._reload_in_progress:
             if not self._spinner_timer.isActive():
@@ -6436,76 +6606,6 @@ class MainWindow(QMainWindow):
                 hidden = len(v._grid_indices()) - n_panes
                 grid_str += f" +{hidden}]" if hidden > 0 else "]"
         mode_str = f"[{v.nav_mode.label}{grid_str}]{'  ●' if v._watching else ''}"
-
-        if v._cmd is not None:
-            candidates = v._cmd_candidates()
-            query = v._cmd["query"]
-            raw = v._cmd["cursor"]
-            cursor = raw if raw < 0 else (min(raw, len(candidates) - 1) if candidates else 0)
-            prompt_html = None
-            if v._cmd["phase"] == "verb":
-                prompt = f":{query}▌"
-                hlit = candidates[min(cursor, len(candidates) - 1)] if candidates and cursor >= 0 else None
-                desc = _COMMAND_HELP.get(hlit, "") if hlit else ""
-            else:
-                verb = v._cmd["verb"]
-                desc = _COMMAND_HELP.get(verb, "")
-                help_text = ("  ".join(v._tab_matches) if v._tab_matches
-                             else f"( {desc} )" if desc else "")
-                caret = v._cmd.get("caret", len(query))
-                if v._cmd.get("pick_template"):
-                    prompt = f":{verb} {query}▌"
-                    if candidates:
-                        hlit = candidates[max(0, min(cursor, len(candidates) - 1))]
-                        desc = v._pattern_str(hlit)
-                    elif query.strip() and " " not in query.strip() and not _looks_like_path(query):
-                        desc = f"add a template labelled {query.strip()!r}"
-                    else:
-                        desc = "pick the template to edit, or give a PATH to replace them all"
-                elif "axis" in v._cmd:
-                    head = f":{verb} {v._cmd['axis']}  "
-                    prompt = head + self._shown_query(head, query, caret, help_text)
-                elif "template" in v._cmd:
-                    head = f":{verb} {v._cmd['template']}  "
-                    shown = self._shown_query(head, query, caret, help_text)
-                    prompt = head + shown
-                    prompt_html = _sp(head) + placeholder_html(shown)
-                    if v._cmd["template"] not in v.config.templates:
-                        desc = f"new template {v._cmd['template']!r}: give its path"
-                elif verb in _FREE_TEXT_ARGS:
-                    head = f":{verb} "
-                    shown = self._shown_query(head, query, caret, help_text)
-                    prompt = head + shown
-                    # Colour each {placeholder} so a multi-axis template stays
-                    # readable while it is being typed.
-                    prompt_html = _sp(head) + placeholder_html(shown)
-                else:
-                    prompt = f":{verb} {query}▌"
-            share = self._HELP_SHARE_EDITING if self._prompt_map is not None else None
-            if v._tab_matches:
-                self._set_help("  ".join(v._tab_matches), share)
-            elif desc:
-                self._set_help(f"( {desc} )", share)
-            if candidates:
-                cand_html = _candidate_html(candidates, cursor, self._hl_candidates,
-                                            *self._candidate_room(prompt + "  →  "))
-                head = prompt_html if prompt_html is not None else _sp(prompt)
-                self._status_label.setText(
-                    _rich(f"{head}&nbsp;&nbsp;→&nbsp;&nbsp;{cand_html}")
-                )
-            elif v._cmd["phase"] == "verb" and query:
-                self._status_label.setText(
-                    _rich(f"{_sp(prompt)}&nbsp;&nbsp;(unknown&nbsp;command)")
-                )
-            elif v._cmd["phase"] == "arg" and v._cmd["verb"] in _ARG_FORMATS:
-                self._status_label.setText(_rich(
-                    f"{_sp(prompt)}&nbsp;&nbsp;→&nbsp;&nbsp;{_sp(_ARG_FORMATS[v._cmd['verb']])}"
-                ))
-            else:
-                self._status_label.setText(
-                    _rich(prompt_html if prompt_html is not None else _sp(prompt))
-                )
-            return
 
         if v._sel is not None:
             phase = v._sel["phase"]
@@ -6591,28 +6691,23 @@ class MainWindow(QMainWindow):
                     parts.append(key_hints)
                 self._status_label.setText(sep.join(parts))
 
-    # Share of the status bar the right-hand hint may take, so the prompt
-    # on the left keeps most of the room; less while a path or other free
-    # text is being edited, which wants all the width it can get.
+    # Share of the status bar the right-hand hint may take, so the text on
+    # the left keeps most of the room.
     _HELP_SHARE = 0.4
-    _HELP_SHARE_EDITING = 0.25
     # Horizontal padding of the hint label (see _style_status_bar), and the
-    # status-bar width the prompt's text cannot use besides the hint: its
-    # own padding, the bar's margins and spacing, the size grip (measured
-    # 48px) plus slack for font rounding on other platforms.
+    # status-bar width the left text cannot use besides the hint: its own
+    # padding, the bar's margins and spacing, the size grip (measured 48px)
+    # plus slack for font rounding on other platforms.
     _HELP_PAD_PX = 24
     _BAR_INSET_PX = 64
 
-    def _elided_help(self, text: str, share: float | None = None) -> str:
-        if not text:
-            return ""
-        cap = max(80, int(self.statusBar().width() * (share or self._HELP_SHARE)))
-        return self._help_label.fontMetrics().elidedText(
-            text, Qt.TextElideMode.ElideRight, cap)
-
-    def _set_help(self, text: str, share: float | None = None) -> None:
-        """Show *text* on the right of the status bar, cut to its *share*."""
-        self._help_label.setText(self._elided_help(text, share))
+    def _set_help(self, text: str) -> None:
+        """Show *text* on the right of the status bar, cut to its share."""
+        if text:
+            cap = max(80, int(self.statusBar().width() * self._HELP_SHARE))
+            text = self._help_label.fontMetrics().elidedText(
+                text, Qt.TextElideMode.ElideRight, cap)
+        self._help_label.setText(text)
 
     def _candidate_room(self, head: str) -> tuple[int | None, Callable[[str], int]]:
         """The width left for the candidates after *head*, and how to measure text.
@@ -6626,13 +6721,11 @@ class MainWindow(QMainWindow):
         help_w = self._help_label.fontMetrics().horizontalAdvance(self._help_label.text()) + self._HELP_PAD_PX
         return total - help_w - self._BAR_INSET_PX - fm.horizontalAdvance(head), fm.horizontalAdvance
 
-    def _shown_query(self, head: str, query: str, caret: int, help_text: str) -> str:
-        """The part of a free-text *query* that fits after *head*, with the
-        caret drawn in; as wide as the status bar allows next to *help_text*."""
-        fm = self._status_label.fontMetrics()
-        shown_help = self._elided_help(help_text, self._HELP_SHARE_EDITING)
-        help_w = self._help_label.fontMetrics().horizontalAdvance(shown_help) + self._HELP_PAD_PX
-        budget = self.statusBar().width() - help_w - self._BAR_INSET_PX
+    def _shown_query(self, head: str, query: str, caret: int) -> str:
+        """The part of a free-text *query* that fits after *head* in the
+        palette, with the caret drawn in."""
+        fm = self._palette.prompt_metrics()
+        budget = self._palette.text_width(self._stack.geometry())
 
         def fits(n: int) -> bool:   # measured, not estimated from a glyph width
             return fm.horizontalAdvance(head + _cmd_query_display(query, caret, n)) <= budget
@@ -6648,13 +6741,13 @@ class MainWindow(QMainWindow):
         self._prompt_map = (head, query, caret, start, end)
         return _cmd_query_display(query, caret, n)
 
-    def _on_status_clicked(self, x: float) -> None:
+    def _on_prompt_clicked(self, x: float) -> None:
         """A click in a free-text argument moves the caret there."""
         m = self._prompt_map
         if m is None or self.view._cmd is None:
             return
         head, query, caret, start, end = m
-        fm = self._status_label.fontMetrics()
+        fm = self._palette.prompt_metrics()
         ellipsis = "…" if start > 0 else ""
 
         def x_before(i: int) -> int:   # x of the gap before query[i]
@@ -6751,6 +6844,9 @@ class MainWindow(QMainWindow):
         if settings.theme != self._theme_file_setting:
             self._theme_file_setting = self._theme_setting = settings.theme
             self._apply_theme()
+        if settings.background != self._background_file_setting:
+            self._background_file_setting = settings.background
+            self.view.set_background(parse_color(settings.background))
         self._hl = settings.highlight
         self._hl_candidates = settings.highlight_candidates
         self._info_panel.set_highlight(self._hl)

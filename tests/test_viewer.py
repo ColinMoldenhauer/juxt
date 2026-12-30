@@ -718,17 +718,13 @@ class TestGridCommands:
     def test_empty_layout_argument_shows_the_expected_format(self, main_window, qtbot):
         v = main_window.view
         qtbot.keyClicks(v, ":grid-layout ")
-        main_window._update_status()
-        lbl = main_window._status_label
-        text = lbl._full_html if lbl._full_html is not None else lbl._full_plain
+        text = main_window._palette.hint.text()
         assert "NxM" in text
 
     def test_format_hint_stays_while_the_layout_is_incomplete(self, main_window, qtbot):
         v = main_window.view
         qtbot.keyClicks(v, ":grid-layout 2x")
-        main_window._update_status()
-        lbl = main_window._status_label
-        text = lbl._full_html if lbl._full_html is not None else lbl._full_plain
+        text = main_window._palette.hint.text()
         assert "NxM" in text
 
 
@@ -782,33 +778,6 @@ class TestCandidateWindow:
         from juxt.viewer import _candidate_html
 
         assert _candidate_html([], 0, room=10) == ""
-
-    def test_the_status_bar_shows_the_cursor_at_the_end_of_all_commands(self, main_window, qtbot):
-        v = main_window.view
-        main_window.resize(700, 400)
-        main_window.show()
-        qtbot.waitExposed(main_window)
-        qtbot.keyClicks(v, ":")
-        candidates = v._cmd_candidates()
-        for _ in range(len(candidates)):                      # the cursor starts on no candidate
-            qtbot.keyClick(v, Qt.Key.Key_Right)
-        main_window._update_status()
-        lbl = main_window._status_label
-        plain = lbl._full_plain
-        assert f"[{candidates[-1]}]" in plain and plain.count("…") >= 1
-        assert lbl._full_html is not None and lbl.fontMetrics().horizontalAdvance(plain) <= lbl.width()
-        v._cmd = None                                             # leave no open prompt behind
-
-    def test_the_cursor_stays_in_view_all_the_way(self, main_window, qtbot):
-        v = main_window.view
-        main_window.resize(700, 400)
-        qtbot.keyClicks(v, ":")
-        candidates = v._cmd_candidates()
-        for i in range(len(candidates)):
-            qtbot.keyClick(v, Qt.Key.Key_Right)
-            main_window._update_status()
-            assert f"[{candidates[i]}]" in main_window._status_label._full_plain, i
-        v._cmd = None                                             # leave no open prompt behind
 
 
 class TestCommandNamesSkipHyphens:
@@ -1750,14 +1719,6 @@ class TestStatusCandidateHighlight:
         assert "color:#0f0" in status
         assert f"&lt;{vals[0]}&gt;" in status
 
-    def test_command_candidates_use_highlight_colour(self, main_window):
-        from juxt.viewer import _HL_DEFAULT_CANDIDATES
-
-        main_window.view._cmd = {"phase": "verb", "query": "fit", "cursor": 0}
-        status = self._status(main_window)
-        assert f'color:{_theme.current().accent}' in status
-        assert ">[fit]</span>" in status
-
     def test_spaces_are_preserved_as_nbsp(self, main_window):
         main_window.view._sel = {
             "phase": "value", "query": "", "axis_idx": 0, "cursor": 0,
@@ -1769,8 +1730,8 @@ class TestStatusCandidateHighlight:
             "phase": "arg", "verb": "pattern", "query": "a<b>&c",
             "caret": 6, "cursor": -1,
         }
-        status = self._status(main_window)
-        assert "a&lt;b&gt;&amp;c" in status
+        main_window._update_status()
+        assert "a&lt;b&gt;&amp;c" in main_window._palette.prompt.text()
 
 
 class TestPlaceholderColouring:
@@ -1780,7 +1741,7 @@ class TestPlaceholderColouring:
         v = main_window.view
         TestPatternCompletion._open(v, "plots/{sensor}_{date}.png")
         main_window._update_status()
-        html = main_window._status_label._full_html
+        html = main_window._palette.prompt.text()
         assert f'color:{PLACEHOLDER_COLORS[0]}">{{sensor}}' in html
         assert f'color:{PLACEHOLDER_COLORS[1]}">{{date}}' in html
 
@@ -1788,15 +1749,13 @@ class TestPlaceholderColouring:
         v = main_window.view
         TestPatternCompletion._open(v, "plots/dir")
         main_window._update_status()
-        shown = main_window._status_label._full_plain
-        assert "&nbsp;" not in shown          # entities must not leak as text
-        assert shown.replace("\xa0", " ") == ":pattern plots/dir▌"
+        assert main_window._palette.prompt_text == ":pattern plots/dir▌"
 
     def test_markup_in_the_query_is_escaped(self, main_window):
         v = main_window.view
         TestPatternCompletion._open(v, "plots/<b>/{sensor}.png")
         main_window._update_status()
-        assert "&lt;b&gt;" in main_window._status_label._full_html
+        assert "&lt;b&gt;" in main_window._palette.prompt.text()
 
 
 # ---------------------------------------------------------------------------
@@ -2361,7 +2320,7 @@ class TestCommandMatching:
     def test_empty_query_lists_every_command(self, image_view):
         from juxt.viewer import _COMMANDS
 
-        assert self._verb_candidates(image_view, "") == _COMMANDS
+        assert sorted(self._verb_candidates(image_view, "")) == sorted(_COMMANDS)
 
     def test_strict_prefix_mode_drops_the_initials_match(self, image_view):
         image_view._seek_fuzzy = False
@@ -2897,12 +2856,12 @@ class TestSubsetCommand:
 
 
 class TestSubsetPrompt:
-    def test_status_bar_shows_axis_and_values(self, keys_window):
+    def test_the_palette_shows_axis_and_values(self, keys_window):
         w = keys_window
         w.resize(1400, 800)         # room for the prompt beside the shortcut dock
         w.view._cmd_execute("subset sensor")
         w._update_status()
-        text = w._status_label.text().replace("&nbsp;", " ")
+        text = w._palette.prompt_text
         assert ":subset sensor  A B" in text
 
 
@@ -3757,21 +3716,22 @@ class TestStatusBarExtras:
         main_window._update_status()
 
     def test_long_pattern_uses_the_width(self, main_window):
-        """A query too long for the bar fills the room left of the hint,
+        """A query too long for the box fills it,
         however wide the screen lets the window be (not a fixed 55)."""
         from PySide6.QtWidgets import QApplication
 
         self._pattern(main_window, "/data/" + "x" * 400 + "/{sensor}_{date}.png")
         QApplication.processEvents()
         main_window._update_status()
-        lab = main_window._status_label
-        fm = lab.fontMetrics()
-        used = fm.horizontalAdvance(lab._full_plain)
-        assert used >= lab.contentsRect().width() - 4 * fm.horizontalAdvance("x") - 16
+        palette = main_window._palette
+        fm = palette.prompt_metrics()
+        used = fm.horizontalAdvance(palette.prompt_text)
+        room = palette.text_width(main_window._stack.geometry())
+        assert used >= room - 4 * fm.horizontalAdvance("x") - 16
 
     @pytest.mark.parametrize("width", [700, 1400, 2560])
-    def test_prompt_fits_next_to_the_hint(self, main_window, width):
-        """The query is cut to what the label really has room for, so it is
+    def test_prompt_fits_in_the_box(self, main_window, width):
+        """The query is cut to what the box really has room for, so it is
         never elided on top (which would hide its end and the caret)."""
         from PySide6.QtWidgets import QApplication
 
@@ -3779,16 +3739,17 @@ class TestStatusBarExtras:
         self._pattern(main_window, "/data/" + "x" * 300 + "/{sensor}_{date}.png")
         QApplication.processEvents()
         main_window._update_status()
-        lab = main_window._status_label
-        assert lab.fontMetrics().horizontalAdvance(lab._full_plain) <= lab.contentsRect().width()
+        palette = main_window._palette
+        assert (palette.prompt_metrics().horizontalAdvance(palette.prompt_text)
+                <= palette.prompt.contentsRect().width())
 
     def test_click_places_the_caret(self, main_window):
         query = "plots/{sensor}_{date}.png"
         self._pattern(main_window, query)
         head = main_window._prompt_map[0]
-        fm = main_window._status_label.fontMetrics()
+        fm = main_window._palette.prompt_metrics()
         target = query.index("{date}")
-        main_window._on_status_clicked(fm.horizontalAdvance(head + query[:target]) + 1)
+        main_window._on_prompt_clicked(fm.horizontalAdvance(head + query[:target]) + 1)
         assert main_window.view._cmd["caret"] == target
 
 

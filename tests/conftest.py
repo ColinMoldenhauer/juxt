@@ -24,6 +24,7 @@ def _restore_theme():
     from juxt import theme
 
     yield
+    theme.set_background(None)
     if theme.current() is not theme.DARK:
         from PySide6.QtWidgets import QApplication
 

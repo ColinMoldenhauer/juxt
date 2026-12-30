@@ -185,7 +185,7 @@ seek:
 
 ## Command mode
 
-Press `:` to open command mode. The status bar shows your input and a [fuzzy-filtered](#fuzzy-matching) list of matching commands as you type; a short description of the highlighted command is shown right-aligned. Press `Enter` to execute, `Escape` or `Backspace`-to-empty to cancel.
+Press `:` to open command mode: the [command palette](ui.md#command-palette) drops down from the top with every command, grouped by topic. Typing [fuzzy-filters](#fuzzy-matching) the list, `↑`/`↓` select, and the selected command's description is shown underneath. Press `Enter` (or click) to execute, `Escape` or `Backspace`-to-empty to cancel.
 
 | Command | Action |
 |---|---|
@@ -215,6 +215,7 @@ Press `:` to open command mode. The status bar shows your input and a [fuzzy-fil
 | `:keys` | Toggle the shortcut sidebar (same as `Ctrl+Shift+K`) |
 | `:switch-last` | Toggle between current and previous position (same as `Space`) |
 | `:theme [auto\|dark\|light]` | Switch the [colour theme](ui.md#colour-theme) for this session; without an argument, flip between dark and light |
+| `:background [COLOR\|default]` | Set the [background colour](ui.md#background-colour) for this session; without an argument, open a colour picker |
 | `:version` | Show the juxt version in the status bar (`juxt --version` prints it from the shell) |
 | `:axis-h NAME` | Lock the primary axis (`←`/`→`) to a named axis |
 | `:axis-v NAME` | Lock the secondary axis (`↑`/`↓`) to a named axis |
@@ -230,7 +231,7 @@ Press `:` to open command mode. The status bar shows your input and a [fuzzy-fil
 | `:grid-off` / `:ungrid` | Return to single-image view |
 | `:grid-sharex [on\|off]` | Toggle or set synchronized horizontal pan/zoom across cells (default: on) |
 | `:grid-sharey [on\|off]` | Toggle or set synchronized vertical pan/zoom across cells (default: on) |
-| `:reload` | Re-detect axes and reload images from the current source |
+| `:reload` | Re-detect axes and reload images from the current source; axes narrowed by `--NAME VALUE` or `--subset-interactive` stay narrowed |
 | `:copy-path` | Copy the current image's file path to the clipboard |
 | `:copy-cli-command` | Copy a `juxt` command line that reopens this view: the template, every axis pinned to its current values (so an interactively picked or `:subset`-edited selection returns without a scan or dialogue), the locked `←/→` / `↑/↓` axes, and the grid view. Also on the `copy CLI command` button at the bottom of the info sidebar. The cursor position, custom key letters, the session name and an SSH port or key file are not part of it |
 | `:reveal` | Show the current image file in the system file manager |
@@ -248,7 +249,7 @@ Press `:` to open command mode. The status bar shows your input and a [fuzzy-fil
 
 ### :pattern — changing the source at runtime
 
-A command that takes an argument is entered in two steps: type its name and press `Enter`, or type a **space** right after the name to go straight to the argument (`:grid-layout 2x3`, `:gridl 2x3`, `:mode pin`). While the argument is empty the status bar shows the expected format, e.g. `NxM` for `:grid-layout`. A list of candidates longer than the status bar scrolls with the cursor, and `…` marks the ones left out on either side. Commands without arguments ignore the space.
+A command that takes an argument is entered in two steps: type its name and press `Enter`, or type a **space** right after the name to go straight to the argument (`:grid-layout 2x3`, `:gridl 2x3`, `:mode pin`). While the argument is empty the palette shows the expected format, e.g. `NxM` for `:grid-layout`, and fixed choices are listed to select from. Commands without arguments ignore the space.
 
 `:pattern` accepts the same forms as the CLI `PATH` argument: a local template with `{placeholders}`, a local directory, a YAML config file, or a remote SSH path. The argument is pre-filled with the current template so you can edit it in place. A leading `~` is expanded to your home directory, here as well as in the `PATH` argument and in YAML configs. A progress dialog blocks the window while images are loaded or downloaded.
 
@@ -271,7 +272,7 @@ pattern:
 | `keep` | Keep the subset, never ask; new values stay available in `:values` |
 | `ignore` | Scan the disk afresh for every axis |
 | `gui` | Ask keep or ignore in a dialogue listing each axis's value count and the image count of either choice |
-| `cli` | Ask the same in the status bar: `k` or `Enter` keeps the subset, `i` ignores it, `Esc` cancels |
+| `cli` | Ask the same in the command palette: `k` or `Enter` keeps the subset, `i` ignores it, `Esc` cancels |
 
 A pattern with no placeholder in common with the current one, a directory, a YAML config or a wildcard is always scanned afresh. Append `--keep-subset` or `--ignore-subset` to the pattern to override the setting for one run:
 
@@ -283,7 +284,7 @@ A pattern with no placeholder in common with the current one, a directory, a YAM
 
 #### Several templates
 
-In a session opened with [several templates](configuration.md#several-templates-for-plot-types-with-different-axes), `:pattern` first asks which template to edit: the status bar lists their labels, with the path of the highlighted one on the right. Type a few letters and press `Enter`, `Space` or `Tab`, and the prompt opens that template's path for editing, as `:pattern` does for a single template. On `Enter` only that template is replaced; the others and the `template` axis stay, the axes of all of them are merged again, and the view lands on the edited template.
+In a session opened with [several templates](configuration.md#several-templates-for-plot-types-with-different-axes), `:pattern` first asks which template to edit: the palette lists their labels with their paths. Type a few letters and press `Enter`, `Space` or `Tab`, and the prompt opens that template's path for editing, as `:pattern` does for a single template. On `Enter` only that template is replaced; the others and the `template` axis stay, the axes of all of them are merged again, and the view lands on the edited template.
 
 A label the session does not have adds a template. Its prompt starts from the template of the image on show, which is usually a close relative of the new one.
 
@@ -296,7 +297,7 @@ A label the session does not have adds a template. Its prompt starts from the te
 
 The [subset modes](#keeping-the-current-subset) apply to all templates at once: keeping the subset pins every axis, the `template` axis included, to the values on show, so the other templates come back as they were. The edited template is only pinned to the values on show that it actually has. On an axis where it has none of them, for example a new run with other metrics, it brings all of its own values. Every template must be on the same host, and a directory, a YAML config or a `*` wildcard cannot be one of several templates.
 
-Free-text arguments (`:pattern`, `:write`, …) support full cursor editing: `←`/`→` move the caret, `Ctrl+←`/`Ctrl+→` jump a word, `Home`/`End` jump to the ends, `Delete` removes the character at the caret, and `Ctrl+Backspace`/`Ctrl+Delete` remove the word before or after it. A word runs over letters, digits and `_`, so `sm_vs_peatclsm` goes in one stroke. A click in the text puts the caret there. The argument gets the full width of the status bar, apart from a hint on the right. **`Tab`** completes the path: local paths use the filesystem; remote paths use the existing SFTP connection when the typed host matches the current session. For `:remove-value`, `:remove-axis` and `:change-key`, `Tab` completes the axis name instead, and after it (`:remove-value AXIS `) one of that axis's values; several matches are listed on the right.
+Free-text arguments (`:pattern`, `:write`, …) support full cursor editing: `←`/`→` move the caret, `Ctrl+←`/`Ctrl+→` jump a word, `Home`/`End` jump to the ends, `Delete` removes the character at the caret, and `Ctrl+Backspace`/`Ctrl+Delete` remove the word before or after it. A word runs over letters, digits and `_`, so `sm_vs_peatclsm` goes in one stroke. A click in the text puts the caret there. The argument gets the full width of the palette, and scrolls when it is longer. **`Tab`** completes the path: local paths use the filesystem; remote paths use the existing SFTP connection when the typed host matches the current session. For `:remove-value`, `:remove-axis` and `:change-key`, `Tab` completes the axis name instead, and after it (`:remove-value AXIS `) one of that axis's values; several matches are listed underneath.
 
 #### Placeholder-aware completion
 
@@ -315,7 +316,7 @@ Two shortcuts make the placeholders themselves quicker to type:
 - **`{`** followed by `Tab` completes the current axis names: `plots/{s⇥` → `plots/{sensor}`.
 - **`{}`** needs no name at all. Anonymous placeholders are numbered when the pattern is applied, so `plots/{}/{}.png` becomes `plots/{axis_1}/{axis_2}.png`.
 
-While a free-text argument is being typed, each placeholder is coloured by position in the status bar, which keeps a multi-axis template readable.
+While a free-text argument is being typed, each placeholder is coloured by position in the palette, which keeps a multi-axis template readable.
 
 #### Placeholders that stand for a known value
 
@@ -455,16 +456,23 @@ so it doubles as an editor for the current view.
 
 ### :grid — interactive completion
 
-`:grid` supports interactive argument completion. After pressing `Enter` to confirm the verb, the status bar shows axis name candidates:
+`:grid` supports interactive argument completion. After pressing `Enter` to confirm the verb, the palette lists axis name candidates:
 
 ```
-:grid ▌  →  [sensor]  date  overpass  level
+:grid ▌
+  sensor      ← selected
+  date
+  overpass
+  level
 ```
 
-Use `←`/`→` to cycle candidates or type a prefix to narrow them. Press **`Tab`** to accept the highlighted axis and move to value selection:
+Use `↑`/`↓` (or `←`/`→`) to select a candidate or type a prefix to narrow them. Press **`Tab`** to accept the highlighted axis and move to value selection:
 
 ```
-:grid sensor ▌  →  [SMAP]  SMOS  ASCAT
+:grid sensor ▌
+  SMAP        ← selected
+  SMOS
+  ASCAT
 ```
 
 Press **`Tab`** again on each value to append it to the filter list. Press **`Enter`** to execute with the current selection — or just type the arguments manually if you know them.
@@ -500,7 +508,6 @@ The status bar at the bottom shows:
 - The primary (`←`/`→`) and secondary (`↑`/`↓`) axes
 - Letter-to-axis assignments; axes with no available letter binding are shown in red
 - Active query and candidate list when value picker or seek is active
-- Command being typed in command mode; description of the highlighted command shown right-aligned
 
 Toggle the status bar with `Ctrl+Shift+H`. Toggle the info sidebar with `Ctrl+Shift+I` or `:info`; it docks to the right side and shows the current image path and all axis values with the current value highlighted. Values in the sidebar are clickable: a left click jumps to that value and focuses its axis. Clicking the path copies it to the clipboard (same as `:copy-path`); `Ctrl+click` shows the file in the system file manager (same as `:reveal`).
 
