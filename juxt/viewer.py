@@ -56,6 +56,7 @@ from PySide6.QtWidgets import (
 from . import __version__
 from . import theme as _theme
 from .color import COLOR_FORMATS, format_color, parse_color
+from .palette import CommandPalette, MAX_RECENT, Row, grouped
 from .fuzzy import fuzzy_filter, prefix_filter
 from .graph_detect import detect_graphs, tick_positions
 from .graph_share import share_axes
@@ -1689,6 +1690,7 @@ class ImageView(QGraphicsView):
         self._dim_missing: bool = dim_missing
         self._missing_style: str = missing_style
         self._sidebar_copy: str = sidebar_copy
+        self._recent_commands: list[str] = []   # newest first, this session
         self._keybindings: dict[tuple[int, int], str] = {}
         for _ks, _action in (keybindings or {}).items():
             try:
@@ -2220,6 +2222,8 @@ class ImageView(QGraphicsView):
         if self._cmd["phase"] == "verb":
             if q in _ALIASES:
                 return [_ALIASES[q]]
+            if not q:     # browsing: in the order the palette lists them
+                return [n for _, names in grouped(self._recent_commands) for n in names]
             pool = _COMMANDS
         else:
             verb = self._cmd["verb"]
@@ -2349,6 +2353,9 @@ class ImageView(QGraphicsView):
                     self.state_changed.emit()
             return True
 
+        if k in (Qt.Key_Up, Qt.Key_Down) and not is_free:
+            k = Qt.Key_Left if k == Qt.Key_Up else Qt.Key_Right
+
         if k == Qt.Key_Right:
             if is_free:
                 q = self._cmd["query"]
@@ -2430,6 +2437,7 @@ class ImageView(QGraphicsView):
                     self.state_changed.emit()
                     return True
                 verb = candidates[min(self._cmd["cursor"], len(candidates) - 1)]
+                self._remember_command(verb)
                 if verb in _CMD_ARGS and verb not in _BARE_ON_ENTER:
                     self._cmd_open_args(verb)
                 else:
@@ -2471,6 +2479,7 @@ class ImageView(QGraphicsView):
             if candidates:
                 verb = candidates[max(0, min(self._cmd["cursor"], len(candidates) - 1))]
                 if verb in _CMD_ARGS:
+                    self._remember_command(verb)
                     self._cmd_open_args(verb)
             return True
         if ch and ch.isprintable():
@@ -2489,6 +2498,25 @@ class ImageView(QGraphicsView):
             return True
 
         return False
+
+    def _remember_command(self, verb: str) -> None:
+        rest = [v for v in self._recent_commands if v != verb]
+        self._recent_commands = [verb, *rest][:MAX_RECENT]
+
+    def choose_candidate(self, index: int) -> None:
+        """Take the listed command or option at *index*, as Enter does."""
+        if self._cmd is None:
+            return
+        self._cmd["cursor"] = index
+        self._cmd_handle_key(QKeyEvent(QEvent.Type.KeyPress, Qt.Key_Return,
+                                       Qt.KeyboardModifier.NoModifier))
+
+    def command_key(self, verb: str) -> str:
+        """The key chord bound to *verb*, or ""."""
+        for (key, mods), action in self._keybindings.items():
+            if action == verb or action == f"toggle-{verb}":
+                return _chord_str(key, mods)
+        return ""
 
     def _cmd_open_args(self, verb: str):
         """Switch the command prompt from naming *verb* to typing its argument."""
@@ -6308,6 +6336,8 @@ class MainWindow(QMainWindow):
         self._stack = QStackedWidget()
         self._stack.addWidget(self.view)
         self.setCentralWidget(self._stack)
+        self._palette = CommandPalette(self)
+        self._palette.row_clicked.connect(self.view.choose_candidate)
 
         bar = self.statusBar()
         self._status_label = _ElidingLabel()
@@ -6470,10 +6500,55 @@ class MainWindow(QMainWindow):
         self._spinner_frame += 1
         self._update_status()
 
+    def _update_palette(self) -> bool:
+        """Show the command being typed in the palette.  Free-text arguments
+        (paths, numbers, colours) keep the prompt in the status bar."""
+        v = self.view
+        cmd = v._cmd
+        if (cmd is None or _is_free_text(cmd)
+                or (cmd["phase"] == "arg" and cmd["verb"] == "grid")):
+            self._palette.hide()
+            return False
+        candidates = v._cmd_candidates()
+        raw = cmd["cursor"]
+        cursor = -1 if raw < 0 or not candidates else min(raw, len(candidates) - 1)
+        query, hint = cmd["query"], ""
+        if cmd["phase"] == "verb":
+            prompt = f":{query}▌"
+            group_of = {}
+            if not query:
+                group_of = {n: title for title, names in grouped(v._recent_commands)
+                            for n in names}
+            rows = [Row(n, _COMMAND_HELP.get(n, ""), v.command_key(n), group_of.get(n, ""))
+                    for n in candidates]
+            if not rows:
+                hint = "unknown command"
+            elif cursor >= 0:     # in full, where the list cuts it off
+                hint = rows[cursor].description
+        else:
+            verb = cmd["verb"]
+            prompt = f":{verb} {query}▌"
+            if cmd.get("pick_template"):
+                rows = [Row(n, v._pattern_str(n)) for n in candidates]
+                hint = "pick the template to edit, or give a PATH to replace them all"
+            else:
+                rows = [Row(n) for n in candidates]
+                hint = _COMMAND_HELP.get(verb, "")
+                if not rows and verb in _ARG_FORMATS:
+                    hint = _ARG_FORMATS[verb]
+        self._palette.show_rows(prompt, rows, cursor, hint, self._stack.geometry())
+        return True
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._palette.isVisible():
+            self._update_status()
+
     def _update_status(self):
         v = self.view
         sb = self.statusBar()
-        interactive = (v._cmd is not None or v._sel is not None
+        in_palette = self._update_palette()
+        interactive = ((v._cmd is not None and not in_palette) or v._sel is not None
                        or v._pattern_choice is not None)
         if interactive:
             self._bar_hide_timer.stop()
@@ -6520,7 +6595,7 @@ class MainWindow(QMainWindow):
                 grid_str += f" +{hidden}]" if hidden > 0 else "]"
         mode_str = f"[{v.nav_mode.label}{grid_str}]{'  ●' if v._watching else ''}"
 
-        if v._cmd is not None:
+        if v._cmd is not None and not in_palette:
             candidates = v._cmd_candidates()
             query = v._cmd["query"]
             raw = v._cmd["cursor"]

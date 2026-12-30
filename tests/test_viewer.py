@@ -718,17 +718,13 @@ class TestGridCommands:
     def test_empty_layout_argument_shows_the_expected_format(self, main_window, qtbot):
         v = main_window.view
         qtbot.keyClicks(v, ":grid-layout ")
-        main_window._update_status()
-        lbl = main_window._status_label
-        text = lbl._full_html if lbl._full_html is not None else lbl._full_plain
+        text = main_window._palette.hint.text()
         assert "NxM" in text
 
     def test_format_hint_stays_while_the_layout_is_incomplete(self, main_window, qtbot):
         v = main_window.view
         qtbot.keyClicks(v, ":grid-layout 2x")
-        main_window._update_status()
-        lbl = main_window._status_label
-        text = lbl._full_html if lbl._full_html is not None else lbl._full_plain
+        text = main_window._palette.hint.text()
         assert "NxM" in text
 
 
@@ -782,33 +778,6 @@ class TestCandidateWindow:
         from juxt.viewer import _candidate_html
 
         assert _candidate_html([], 0, room=10) == ""
-
-    def test_the_status_bar_shows_the_cursor_at_the_end_of_all_commands(self, main_window, qtbot):
-        v = main_window.view
-        main_window.resize(700, 400)
-        main_window.show()
-        qtbot.waitExposed(main_window)
-        qtbot.keyClicks(v, ":")
-        candidates = v._cmd_candidates()
-        for _ in range(len(candidates)):                      # the cursor starts on no candidate
-            qtbot.keyClick(v, Qt.Key.Key_Right)
-        main_window._update_status()
-        lbl = main_window._status_label
-        plain = lbl._full_plain
-        assert f"[{candidates[-1]}]" in plain and plain.count("…") >= 1
-        assert lbl._full_html is not None and lbl.fontMetrics().horizontalAdvance(plain) <= lbl.width()
-        v._cmd = None                                             # leave no open prompt behind
-
-    def test_the_cursor_stays_in_view_all_the_way(self, main_window, qtbot):
-        v = main_window.view
-        main_window.resize(700, 400)
-        qtbot.keyClicks(v, ":")
-        candidates = v._cmd_candidates()
-        for i in range(len(candidates)):
-            qtbot.keyClick(v, Qt.Key.Key_Right)
-            main_window._update_status()
-            assert f"[{candidates[i]}]" in main_window._status_label._full_plain, i
-        v._cmd = None                                             # leave no open prompt behind
 
 
 class TestCommandNamesSkipHyphens:
@@ -1750,14 +1719,6 @@ class TestStatusCandidateHighlight:
         assert "color:#0f0" in status
         assert f"&lt;{vals[0]}&gt;" in status
 
-    def test_command_candidates_use_highlight_colour(self, main_window):
-        from juxt.viewer import _HL_DEFAULT_CANDIDATES
-
-        main_window.view._cmd = {"phase": "verb", "query": "fit", "cursor": 0}
-        status = self._status(main_window)
-        assert f'color:{_theme.current().accent}' in status
-        assert ">[fit]</span>" in status
-
     def test_spaces_are_preserved_as_nbsp(self, main_window):
         main_window.view._sel = {
             "phase": "value", "query": "", "axis_idx": 0, "cursor": 0,
@@ -2361,7 +2322,7 @@ class TestCommandMatching:
     def test_empty_query_lists_every_command(self, image_view):
         from juxt.viewer import _COMMANDS
 
-        assert self._verb_candidates(image_view, "") == _COMMANDS
+        assert sorted(self._verb_candidates(image_view, "")) == sorted(_COMMANDS)
 
     def test_strict_prefix_mode_drops_the_initials_match(self, image_view):
         image_view._seek_fuzzy = False
