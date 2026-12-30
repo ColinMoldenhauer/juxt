@@ -638,7 +638,7 @@ class TestPatternOneTemplate:
         qtbot.waitUntil(lambda: not view._reload_in_progress, timeout=5000)
         assert "same host" in view._flash_msg
 
-    def test_the_status_bar_shows_the_picker_and_the_editor(self, multi_config, qtbot):
+    def test_the_palette_shows_the_picker_and_the_editor(self, multi_config, qtbot):
         from juxt.loader import preload
         from juxt.viewer import MainWindow
 
@@ -649,7 +649,7 @@ class TestPatternOneTemplate:
         v = w.view
         qtbot.keyClicks(v, ":pattern ")
         w._update_status()
-        assert "snapshot" in w._status_label._full_html
+        assert "snapshot" in w._palette.names()
         qtbot.keyClicks(v, "median ")
         w._update_status()
-        assert ":pattern median" in w._status_label._full_html.replace("&nbsp;", " ")
+        assert ":pattern median" in w._palette.prompt_text

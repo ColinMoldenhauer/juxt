@@ -149,7 +149,7 @@ If these bindings seem unintuitive to you, juxt implements two more modes. Use c
 
 ## Command mode
 
-Press `:` to open the command bar (vim-style). Tab-completion narrows candidates as you type.
+Press `:` (vim-style) to open the command palette, which drops down from the top. Tab-completion narrows candidates as you type.
 
 Matching is fuzzy: the characters you type only have to appear in order, so `:fh` reaches `fit-height` and `smp` finds `SMAP` in the value picker. Candidates are ranked best-first, prefix matches ahead of looser ones. Set `seek.fuzzy: false` in `~/.juxt/settings.yaml` for strict prefix matching.
 

@@ -81,10 +81,33 @@ def test_options_are_listed_in_the_palette(window, qtbot):
     assert window._palette.names() == ["tap", "seek", "pin"]
 
 
-def test_free_text_stays_in_the_status_bar(window, qtbot):
-    qtbot.keyClicks(window.view, ":background ")
+@pytest.mark.parametrize("typed, prompt", [
+    (":background #123", ":background #123▌"),
+    (":write out.yaml", ":write out.yaml▌"),
+    (":grid sensor 2x2", ":grid sensor 2x2▌"),
+    (":subset sensor ", ":subset sensor▌"),
+])
+def test_arguments_are_typed_in_the_palette(window, qtbot, typed, prompt):
+    idle = window._status_label._full_plain
+    qtbot.keyClicks(window.view, typed)
+    assert window._palette.isVisible()
+    if typed.startswith(":subset"):
+        _press(window, qtbot, Qt.Key.Key_Return)
+        assert window._palette.prompt_text.startswith(":subset sensor  ")
+    else:
+        assert window._palette.prompt_text == prompt
+    assert window._status_label._full_plain == idle   # nothing about it below
+
+
+def test_the_subset_question_is_asked_in_the_palette(window):
+    window.view._pattern_choice = {"found": {}, "valid": {
+        c: window.view.config for c in ("keep", "ignore")}}
+    window._update_status()
+    assert "keep subset" in window._palette.prompt_text
+    assert window._palette.isVisible()
+    window.view._pattern_choice = None
+    window._update_status()
     assert not window._palette.isVisible()
-    assert window._status_label._full_plain.startswith(":background")
 
 
 def test_typed_commands_come_first_next_time(window, qtbot):

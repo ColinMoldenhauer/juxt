@@ -853,13 +853,6 @@ def _word_right(text: str, pos: int) -> int:
 class _ElidingLabel(QLabel):
     """QLabel that elides its content (plain text or HTML) to fit the available width."""
 
-    clicked = Signal(float)   # x of a left click, from the start of the text
-
-    def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit(event.position().x() - self.contentsRect().left())
-        super().mousePressEvent(event)
-
     def __init__(self, parent=None):
         super().__init__(parent)
         self._full_plain = ""
@@ -6338,16 +6331,16 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self._stack)
         self._palette = CommandPalette(self)
         self._palette.row_clicked.connect(self.view.choose_candidate)
+        self._palette.prompt_clicked.connect(self._on_prompt_clicked)
 
         bar = self.statusBar()
         self._status_label = _ElidingLabel()
         bar.addWidget(self._status_label, 1)
         self._help_label = QLabel()
         bar.addPermanentWidget(self._help_label)
-        # What the prompt shows of a free-text argument, for placing the caret
+        # What the palette shows of a free-text argument, for placing the caret
         # on a click: (text before it, query, caret, start, end).
         self._prompt_map: tuple[str, str, int, int, int] | None = None
-        self._status_label.clicked.connect(self._on_status_clicked)
         self._style_status_bar()
         bar.setVisible(show_status_bar)
 
@@ -6500,19 +6493,25 @@ class MainWindow(QMainWindow):
         self._spinner_frame += 1
         self._update_status()
 
-    def _update_palette(self) -> bool:
-        """Show the command being typed in the palette.  Free-text arguments
-        (paths, numbers, colours) keep the prompt in the status bar."""
+    def _update_palette(self) -> None:
+        """Everything about the `:` command in progress is shown in the
+        palette: the line being typed, its choices and what it expects."""
         v = self.view
+        self._prompt_map = None
+        if v._pattern_choice is not None:
+            prompt, details = v.pattern_choice_text()
+            self._palette.show_rows(prompt.replace("   ·   ", "\n"), [], -1,
+                                    details, self._stack.geometry())
+            return
         cmd = v._cmd
-        if (cmd is None or _is_free_text(cmd)
-                or (cmd["phase"] == "arg" and cmd["verb"] == "grid")):
+        if cmd is None:
             self._palette.hide()
-            return False
+            return
+        area = self._stack.geometry()
         candidates = v._cmd_candidates()
         raw = cmd["cursor"]
         cursor = -1 if raw < 0 or not candidates else min(raw, len(candidates) - 1)
-        query, hint = cmd["query"], ""
+        query, hint, prompt_html = cmd["query"], "", None
         if cmd["phase"] == "verb":
             prompt = f":{query}▌"
             group_of = {}
@@ -6528,16 +6527,39 @@ class MainWindow(QMainWindow):
         else:
             verb = cmd["verb"]
             prompt = f":{verb} {query}▌"
+            rows = [Row(n) for n in candidates]
+            hint = _COMMAND_HELP.get(verb, "")
             if cmd.get("pick_template"):
                 rows = [Row(n, v._pattern_str(n)) for n in candidates]
-                hint = "pick the template to edit, or give a PATH to replace them all"
-            else:
-                rows = [Row(n) for n in candidates]
-                hint = _COMMAND_HELP.get(verb, "")
-                if not rows and verb in _ARG_FORMATS:
-                    hint = _ARG_FORMATS[verb]
-        self._palette.show_rows(prompt, rows, cursor, hint, self._stack.geometry())
-        return True
+                if candidates:
+                    hint = v._pattern_str(candidates[max(0, cursor)])
+                elif query.strip() and " " not in query.strip() and not _looks_like_path(query):
+                    hint = f"add a template labelled {query.strip()!r}"
+                else:
+                    hint = "pick the template to edit, or give a PATH to replace them all"
+            elif _is_free_text(cmd):
+                caret = cmd.get("caret", len(query))
+                if "axis" in cmd:
+                    head = f":{verb} {cmd['axis']}  "
+                elif "template" in cmd:
+                    head = f":{verb} {cmd['template']}  "
+                    if cmd["template"] not in v.config.templates:
+                        hint = f"new template {cmd['template']!r}: give its path"
+                else:
+                    head = f":{verb} "
+                    if not query:
+                        hint = _ARG_FORMATS.get(verb, hint)
+                shown = self._shown_query(head, query, caret)
+                prompt = head + shown
+                # Colour each {placeholder} so a multi-axis template stays
+                # readable while it is being typed.
+                if "axis" not in cmd:
+                    prompt_html = _rich(_sp(head) + placeholder_html(shown))
+            elif not rows:
+                hint = _ARG_FORMATS.get(verb, hint)
+            if v._tab_matches:
+                hint = "  ".join(v._tab_matches)
+        self._palette.show_rows(prompt, rows, cursor, hint, area, prompt_html)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -6547,9 +6569,8 @@ class MainWindow(QMainWindow):
     def _update_status(self):
         v = self.view
         sb = self.statusBar()
-        in_palette = self._update_palette()
-        interactive = ((v._cmd is not None and not in_palette) or v._sel is not None
-                       or v._pattern_choice is not None)
+        self._update_palette()
+        interactive = v._sel is not None
         if interactive:
             self._bar_hide_timer.stop()
             if not sb.isVisible():
@@ -6558,15 +6579,6 @@ class MainWindow(QMainWindow):
         elif self._bar_auto_shown and not self._bar_hide_timer.isActive():
             self._bar_hide_timer.start()
         self._set_help(self._image_count_text())
-        self._prompt_map = None
-
-        if v._pattern_choice is not None:
-            if self._spinner_timer.isActive():
-                self._spinner_timer.stop()
-            prompt, details = v.pattern_choice_text()
-            self._status_label.setText(prompt)
-            self._set_help(details)
-            return
 
         if v._reload_in_progress:
             if not self._spinner_timer.isActive():
@@ -6594,78 +6606,6 @@ class MainWindow(QMainWindow):
                 hidden = len(v._grid_indices()) - n_panes
                 grid_str += f" +{hidden}]" if hidden > 0 else "]"
         mode_str = f"[{v.nav_mode.label}{grid_str}]{'  ●' if v._watching else ''}"
-
-        if v._cmd is not None and not in_palette:
-            candidates = v._cmd_candidates()
-            query = v._cmd["query"]
-            raw = v._cmd["cursor"]
-            cursor = raw if raw < 0 else (min(raw, len(candidates) - 1) if candidates else 0)
-            prompt_html = None
-            if v._cmd["phase"] == "verb":
-                prompt = f":{query}▌"
-                hlit = candidates[min(cursor, len(candidates) - 1)] if candidates and cursor >= 0 else None
-                desc = _COMMAND_HELP.get(hlit, "") if hlit else ""
-            else:
-                verb = v._cmd["verb"]
-                desc = _COMMAND_HELP.get(verb, "")
-                help_text = ("  ".join(v._tab_matches) if v._tab_matches
-                             else f"( {desc} )" if desc else "")
-                caret = v._cmd.get("caret", len(query))
-                if v._cmd.get("pick_template"):
-                    prompt = f":{verb} {query}▌"
-                    if candidates:
-                        hlit = candidates[max(0, min(cursor, len(candidates) - 1))]
-                        desc = v._pattern_str(hlit)
-                    elif query.strip() and " " not in query.strip() and not _looks_like_path(query):
-                        desc = f"add a template labelled {query.strip()!r}"
-                    else:
-                        desc = "pick the template to edit, or give a PATH to replace them all"
-                elif "axis" in v._cmd:
-                    head = f":{verb} {v._cmd['axis']}  "
-                    prompt = head + self._shown_query(head, query, caret, help_text)
-                elif "template" in v._cmd:
-                    head = f":{verb} {v._cmd['template']}  "
-                    shown = self._shown_query(head, query, caret, help_text)
-                    prompt = head + shown
-                    prompt_html = _sp(head) + placeholder_html(shown)
-                    if v._cmd["template"] not in v.config.templates:
-                        desc = f"new template {v._cmd['template']!r}: give its path"
-                elif verb in _FREE_TEXT_ARGS:
-                    head = f":{verb} "
-                    shown = self._shown_query(head, query, caret, help_text)
-                    prompt = head + shown
-                    # Colour each {placeholder} so a multi-axis template stays
-                    # readable while it is being typed.
-                    prompt_html = _sp(head) + placeholder_html(shown)
-                    if not query:
-                        desc = _ARG_FORMATS.get(verb, desc)
-                else:
-                    prompt = f":{verb} {query}▌"
-            share = self._HELP_SHARE_EDITING if self._prompt_map is not None else None
-            if v._tab_matches:
-                self._set_help("  ".join(v._tab_matches), share)
-            elif desc:
-                self._set_help(f"( {desc} )", share)
-            if candidates:
-                cand_html = _candidate_html(candidates, cursor, self._hl_candidates,
-                                            *self._candidate_room(prompt + "  →  "))
-                head = prompt_html if prompt_html is not None else _sp(prompt)
-                self._status_label.setText(
-                    _rich(f"{head}&nbsp;&nbsp;→&nbsp;&nbsp;{cand_html}")
-                )
-            elif v._cmd["phase"] == "verb" and query:
-                self._status_label.setText(
-                    _rich(f"{_sp(prompt)}&nbsp;&nbsp;(unknown&nbsp;command)")
-                )
-            elif v._cmd["phase"] == "arg" and v._cmd["verb"] in _ARG_FORMATS:
-                self._status_label.setText(_rich(
-                    f"{_sp(prompt)}&nbsp;&nbsp;→&nbsp;&nbsp;{_sp(_ARG_FORMATS[v._cmd['verb']])}"
-                ))
-            else:
-                self._status_label.setText(
-                    _rich(prompt_html if prompt_html is not None else _sp(prompt))
-                )
-            return
 
         if v._sel is not None:
             phase = v._sel["phase"]
@@ -6751,28 +6691,23 @@ class MainWindow(QMainWindow):
                     parts.append(key_hints)
                 self._status_label.setText(sep.join(parts))
 
-    # Share of the status bar the right-hand hint may take, so the prompt
-    # on the left keeps most of the room; less while a path or other free
-    # text is being edited, which wants all the width it can get.
+    # Share of the status bar the right-hand hint may take, so the text on
+    # the left keeps most of the room.
     _HELP_SHARE = 0.4
-    _HELP_SHARE_EDITING = 0.25
     # Horizontal padding of the hint label (see _style_status_bar), and the
-    # status-bar width the prompt's text cannot use besides the hint: its
-    # own padding, the bar's margins and spacing, the size grip (measured
-    # 48px) plus slack for font rounding on other platforms.
+    # status-bar width the left text cannot use besides the hint: its own
+    # padding, the bar's margins and spacing, the size grip (measured 48px)
+    # plus slack for font rounding on other platforms.
     _HELP_PAD_PX = 24
     _BAR_INSET_PX = 64
 
-    def _elided_help(self, text: str, share: float | None = None) -> str:
-        if not text:
-            return ""
-        cap = max(80, int(self.statusBar().width() * (share or self._HELP_SHARE)))
-        return self._help_label.fontMetrics().elidedText(
-            text, Qt.TextElideMode.ElideRight, cap)
-
-    def _set_help(self, text: str, share: float | None = None) -> None:
-        """Show *text* on the right of the status bar, cut to its *share*."""
-        self._help_label.setText(self._elided_help(text, share))
+    def _set_help(self, text: str) -> None:
+        """Show *text* on the right of the status bar, cut to its share."""
+        if text:
+            cap = max(80, int(self.statusBar().width() * self._HELP_SHARE))
+            text = self._help_label.fontMetrics().elidedText(
+                text, Qt.TextElideMode.ElideRight, cap)
+        self._help_label.setText(text)
 
     def _candidate_room(self, head: str) -> tuple[int | None, Callable[[str], int]]:
         """The width left for the candidates after *head*, and how to measure text.
@@ -6786,13 +6721,11 @@ class MainWindow(QMainWindow):
         help_w = self._help_label.fontMetrics().horizontalAdvance(self._help_label.text()) + self._HELP_PAD_PX
         return total - help_w - self._BAR_INSET_PX - fm.horizontalAdvance(head), fm.horizontalAdvance
 
-    def _shown_query(self, head: str, query: str, caret: int, help_text: str) -> str:
-        """The part of a free-text *query* that fits after *head*, with the
-        caret drawn in; as wide as the status bar allows next to *help_text*."""
-        fm = self._status_label.fontMetrics()
-        shown_help = self._elided_help(help_text, self._HELP_SHARE_EDITING)
-        help_w = self._help_label.fontMetrics().horizontalAdvance(shown_help) + self._HELP_PAD_PX
-        budget = self.statusBar().width() - help_w - self._BAR_INSET_PX
+    def _shown_query(self, head: str, query: str, caret: int) -> str:
+        """The part of a free-text *query* that fits after *head* in the
+        palette, with the caret drawn in."""
+        fm = self._palette.prompt_metrics()
+        budget = self._palette.text_width(self._stack.geometry())
 
         def fits(n: int) -> bool:   # measured, not estimated from a glyph width
             return fm.horizontalAdvance(head + _cmd_query_display(query, caret, n)) <= budget
@@ -6808,13 +6741,13 @@ class MainWindow(QMainWindow):
         self._prompt_map = (head, query, caret, start, end)
         return _cmd_query_display(query, caret, n)
 
-    def _on_status_clicked(self, x: float) -> None:
+    def _on_prompt_clicked(self, x: float) -> None:
         """A click in a free-text argument moves the caret there."""
         m = self._prompt_map
         if m is None or self.view._cmd is None:
             return
         head, query, caret, start, end = m
-        fm = self._status_label.fontMetrics()
+        fm = self._palette.prompt_metrics()
         ellipsis = "…" if start > 0 else ""
 
         def x_before(i: int) -> int:   # x of the gap before query[i]

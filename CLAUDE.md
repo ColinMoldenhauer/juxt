@@ -73,7 +73,7 @@ Three navigation modes are available. Switch at runtime with `:mode tap|seek|pin
 
 ### Command mode
 
-Triggered by `:`. Type a command and press Enter to execute; Escape or Backspace-to-empty cancels. The status bar shows the command being typed and matching candidates as a prefix-filtered hint list.
+Triggered by `:`. Everything about a command happens in the command palette (`juxt/palette.py`), which drops down from the top: the input line, the grouped and fuzzy-filtered command list, argument choices, free-text arguments and the `:pattern` keep/ignore question. Type a command and press Enter (or click) to execute; Escape or Backspace-to-empty cancels. A new command goes into `_COMMANDS`, `_COMMAND_HELP` and one group of `palette.COMMAND_GROUPS`.
 
 | Command | Action |
 |---|---|

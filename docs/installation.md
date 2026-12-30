@@ -85,7 +85,7 @@ eval "$(juxt --bash-completion)"
 
 Use the `juxt` command itself, as above, and completion follows whichever juxt is on your `PATH` — pip install, standalone binary, or virtualenv. `pip install juxt` additionally installs `juxt-complete`, a helper that never imports Qt and so answers a Tab press in milliseconds; the completion function prefers it whenever it is on `PATH` and falls back to `juxt --complete-words` otherwise.
 
-Completion covers the command-line options and the `PATH` argument — and paths complete with `{placeholders}` left in place, the same way the `:pattern` command bar inside the app does:
+Completion covers the command-line options and the `PATH` argument — and paths complete with `{placeholders}` left in place, the same way the `:pattern` prompt inside the app does:
 
 ```
 $ juxt plots/<TAB>
