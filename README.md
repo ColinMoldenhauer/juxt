@@ -231,6 +231,7 @@ Some commands
 | `:fit height` / `:fit width` | fit to height or width |
 | `:fit-off` | stop fitting, keep the current zoom |
 | `:zoom N` | set zoom to N% |
+| `:background [COLOR\|default]` | canvas colour as `#RRGGBB[AA]` or `R G B [A]`; bare opens a colour picker |
 | `:pattern [LABEL] PATH` | change the template without restarting; with several templates, `LABEL` picks the one to edit or add |
 | `:crosshair [on\|off]` | crosshair through the cursor, in every grid pane (`Ctrl+Shift+X`) |
 | `:graph-add` | mark a plot area by two clicks, the (0,0) then the (1,1) corner (Enter takes the cursor position, Esc cancels) |
@@ -310,6 +311,15 @@ juxt "out/snapshot/{date}/{pol}/{band}.png" "out/median/{band}.png" "out/corr/{m
 ```
 
 See the [configuration docs](https://juxt.readthedocs.io/en/latest/configuration/#several-templates-for-plot-types-with-different-axes) for the labels, the YAML form and how pins apply.
+
+## Highlighting juxt commands in your notes
+
+`juxt` lines with several `{placeholder}`s get long. Two highlighters in [`misc/`](misc/) colour every `{name}` together with the `--name` flag and axis references that belong to it:
+
+| Editor | File | Install |
+|---|---|---|
+| Logseq | [`logseq_juxt_mode.js`](misc/logseq_juxt_mode.js) | append it to `<graph>/logseq/custom.js` and restart Logseq; it colours ` ```juxt ` blocks and `` `juxt ...` `` inline code |
+| Notepad++ | [`notepadpp_juxt.py`](misc/notepadpp_juxt.py) | needs the PythonScript plugin: copy it to `%APPDATA%\Notepad++\plugins\Config\PythonScript\scripts`, import it from `startup.py` there, and set the plugin's initialisation to `ATSTARTUP` |
 
 ## Claude Code plugin
 
